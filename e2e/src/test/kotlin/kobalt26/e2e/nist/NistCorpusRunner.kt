@@ -1,17 +1,36 @@
 package kobalt26.e2e.nist
 
+import kobalt26.runtime.encoding.CobolEncoding
+import kobalt26.runtime.io.CobolFileSystem
+import kobalt26.runtime.io.InMemoryCobolFileSystem
+import kobalt26.runtime.proc.CobolProgram
 import kobalt26.transpiler.CobolTranspiler
+import kobalt26.transpiler.emit.IdentifierMapper
+import org.jetbrains.kotlin.cli.common.ExitCode
+import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
+import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSourceLocation
+import org.jetbrains.kotlin.cli.common.messages.MessageCollector
+import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
+import org.jetbrains.kotlin.config.Services
 import java.io.BufferedInputStream
+import java.io.File
 import java.io.FileInputStream
 import java.net.URI
+import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 /**
  * Download-on-demand runner for the NIST COBOL-85 Compiler Validation System (CCVS85).
  * Downloads `newcob.val.tar.gz` into a gitignored build directory without checking any
- * third-party COBOL files into the repository.
+ * third-party COBOL files into the repository, then measures:
+ *   1. Transpile (COBOL -> Kotlin DSL)
+ *   2. Compile (kotlinc against :runtime)
+ *   3. Execute (run generated CobolProgram against InMemoryCobolFileSystem)
+ *   4. NIST report check (report.log has PASSes and 0 FAIL*s)
  */
 object NistCorpusRunner {
     private const val NIST_URL =
@@ -26,32 +45,205 @@ object NistCorpusRunner {
         val newcobVal = ensureNewcobVal(workDir)
         val programs = extractPrograms(newcobVal, modulePrefix)
 
+        val runtimeCp = buildRuntimeClasspath()
+        val genRoot = workDir.resolve("gen-$modulePrefix")
+        val classesRoot = workDir.resolve("classes-$modulePrefix")
+        Files.createDirectories(genRoot)
+        Files.createDirectories(classesRoot)
+
         println("NIST CCVS85 module '$modulePrefix': extracted ${programs.size} programs")
 
-        var parsedCount = 0
-        val errorBuckets = mutableMapOf<String, MutableList<String>>()
+        var transpiledCount = 0
+        var compiledCount = 0
+        var executedCount = 0
+        var passedCount = 0
+
+        val transpileErrors = mutableMapOf<String, MutableList<String>>()
+        val compileErrors = mutableMapOf<String, MutableList<String>>()
+        val runtimeErrors = mutableMapOf<String, MutableList<String>>()
+        val nistFailures = mutableListOf<String>()
+        val nistPasses = mutableListOf<String>()
+
+        val executor = Executors.newCachedThreadPool { r ->
+            Thread(r).apply { isDaemon = true }
+        }
 
         for ((name, rawSource) in programs) {
             val prepared = substituteNistPlaceholders(rawSource)
-            try {
-                CobolTranspiler.transpile(prepared, packageName = "nist.gen")
-                parsedCount++
+            val className = IdentifierMapper.toClassName(name)
+            val ktSource = try {
+                CobolTranspiler.transpile(prepared, packageName = "nist.gen", className = className)
             } catch (e: Throwable) {
                 val key = summarizeError(e)
-                errorBuckets.getOrPut(key) { mutableListOf() }.add(name)
+                transpileErrors.getOrPut(key) { mutableListOf() }.add(name)
+                continue
+            }
+            transpiledCount++
+
+            val ktFile = genRoot.resolve("$className.kt")
+            Files.writeString(ktFile, ktSource)
+
+            val progClasses = classesRoot.resolve(className)
+            Files.createDirectories(progClasses)
+            val compileErrs = compileKotlin(ktFile, progClasses, runtimeCp)
+            if (compileErrs.isNotEmpty()) {
+                val key = compileErrs.first().take(95)
+                compileErrors.getOrPut(key) { mutableListOf() }.add(name)
+                continue
+            }
+            compiledCount++
+
+            val runResult = executeCompiled(progClasses, "nist.gen.$className", executor)
+            if (runResult.error != null) {
+                val key = runResult.error.take(95)
+                runtimeErrors.getOrPut(key) { mutableListOf() }.add(name)
+                continue
+            }
+            executedCount++
+
+            val report = runResult.reportLog
+            val reportLines = if ('\n' in report) {
+                report.lines()
+            } else {
+                report.chunked(120)
+            }
+            val summarySuccess = reportLines.firstOrNull {
+                it.contains("TESTS WERE EXECUTED SUCCESSFULLY")
+            }?.trim()
+            val passLines = reportLines.count { it.contains(" PASS ") && !it.contains("FEATURE") }
+            val failLines = reportLines.count { it.contains("FAIL*") }
+            if (summarySuccess != null && failLines == 0) {
+                passedCount++
+                nistPasses.add("$name ($passLines PASS; $summarySuccess)")
+            } else {
+                val detail = summarySuccess ?: "no completion summary (${reportLines.size} recs)"
+                nistFailures.add("$name ($passLines PASS, $failLines FAIL*; $detail)")
             }
         }
 
-        println("Transpiled successfully: $parsedCount / ${programs.size}")
+        executor.shutdownNow()
+
         println()
-        println("Top failure categories:")
-        errorBuckets.entries
+        println("=== Funnel ($modulePrefix) ===")
+        println("  Total:       ${programs.size}")
+        println("  Transpiled:  $transpiledCount / ${programs.size}")
+        println("  Compiled:    $compiledCount / $transpiledCount")
+        println("  Executed:    $executedCount / $compiledCount")
+        println("  NIST Passed: $passedCount / $executedCount")
+
+        if (nistPasses.isNotEmpty()) {
+            println()
+            println("NIST Passed (${nistPasses.size}): ${nistPasses.joinToString(", ")}")
+        }
+        if (nistFailures.isNotEmpty()) {
+            println()
+            println("NIST Executed with FAIL* or no PASS (${nistFailures.size}):")
+            nistFailures.forEach { println("  $it") }
+        }
+        printBuckets("Top compile failures", compileErrors, 15)
+        printBuckets("Top runtime failures", runtimeErrors, 15)
+        printBuckets("Top transpile failures", transpileErrors, 10)
+    }
+
+    private fun printBuckets(
+        title: String,
+        buckets: Map<String, List<String>>,
+        limit: Int,
+    ) {
+        if (buckets.isEmpty()) return
+        println()
+        println("$title:")
+        buckets.entries
             .sortedByDescending { it.value.size }
-            .take(20)
+            .take(limit)
             .forEach { (msg, names) ->
                 val sample = names.take(4).joinToString(", ")
                 println("  [%2d] %s  (e.g. %s)".format(names.size, msg, sample))
             }
+    }
+
+    private fun buildRuntimeClasspath(): String {
+        val cp = System.getProperty("java.class.path")
+        return cp.split(File.pathSeparator)
+            .filter { it.isNotEmpty() && Files.exists(Path.of(it)) }
+            .joinToString(File.pathSeparator)
+    }
+
+    private fun compileKotlin(ktFile: Path, outDir: Path, classpath: String): List<String> {
+        val errors = mutableListOf<String>()
+        val collector = object : MessageCollector {
+            override fun clear() {}
+            override fun hasErrors(): Boolean = errors.isNotEmpty()
+            override fun report(
+                severity: CompilerMessageSeverity,
+                message: String,
+                location: CompilerMessageSourceLocation?,
+            ) {
+                if (severity.isError) {
+                    val clean = message.lineSequence().first().trim()
+                    errors.add(clean)
+                }
+            }
+        }
+        val args = K2JVMCompiler().createArguments().apply {
+            freeArgs = listOf(ktFile.toAbsolutePath().toString())
+            destination = outDir.toAbsolutePath().toString()
+            this.classpath = classpath
+            noStdlib = true
+            noReflect = true
+            suppressWarnings = true
+        }
+        val code = K2JVMCompiler().exec(collector, Services.EMPTY, args)
+        if (code != ExitCode.OK && errors.isEmpty()) {
+            errors.add("kotlinc exited with $code")
+        }
+        return errors
+    }
+
+    private data class RunResult(val reportLog: String = "", val error: String? = null)
+
+    private fun executeCompiled(
+        classesDir: Path,
+        fqcn: String,
+        executor: java.util.concurrent.ExecutorService,
+    ): RunResult {
+        val future = executor.submit<RunResult> {
+            URLClassLoader(arrayOf(classesDir.toUri().toURL()), javaClass.classLoader).use { cl ->
+                try {
+                    val clazz = cl.loadClass(fqcn)
+                    val ctor = clazz.getConstructor(
+                        CobolEncoding::class.java,
+                        Appendable::class.java,
+                        CobolFileSystem::class.java,
+                    )
+                    val fs = InMemoryCobolFileSystem()
+                    val stdout = StringBuilder()
+                    val prog = ctor.newInstance(CobolEncoding.ASCII_IBM, stdout, fs) as CobolProgram
+                    prog.run()
+                    val report = if (fs.exists("report.log")) {
+                        fs.getText("report.log", CobolEncoding.ASCII_IBM)
+                    } else {
+                        stdout.toString()
+                    }
+                    RunResult(reportLog = report)
+                } catch (e: Throwable) {
+                    val cause = if (e is java.lang.reflect.InvocationTargetException && e.cause != null) {
+                        e.cause!!
+                    } else {
+                        e
+                    }
+                    RunResult(error = "${cause::class.simpleName}: ${summarizeError(cause)}")
+                }
+            }
+        }
+        return try {
+            future.get(5, TimeUnit.SECONDS)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            future.cancel(true)
+            RunResult(error = "TimeoutException: exceeded 5s (possible infinite loop)")
+        } catch (e: Throwable) {
+            RunResult(error = "${e::class.simpleName}: ${summarizeError(e)}")
+        }
     }
 
     private fun ensureNewcobVal(workDir: Path): Path {
@@ -68,7 +260,6 @@ object NistCorpusRunner {
             }
         }
 
-        // Minimal tar-gz extraction for single-file archive `newcob.val`
         GZIPInputStream(BufferedInputStream(FileInputStream(archive.toFile()))).use { gz ->
             val header = ByteArray(512)
             while (true) {
@@ -123,7 +314,9 @@ object NistCorpusRunner {
 
         Files.newBufferedReader(newcobVal).useLines { lines ->
             for (line in lines) {
-                if (line.startsWith("*HEADER,")) {
+                if (line.startsWith("*END-OF,")) {
+                    flush()
+                } else if (line.startsWith("*HEADER,")) {
                     flush()
                     val parts = line.trim().split(',')
                     if (parts.size >= 3 && parts[1] == "COBOL" && parts[2].startsWith(modulePrefix)) {
@@ -140,7 +333,6 @@ object NistCorpusRunner {
 
     fun substituteNistPlaceholders(source: String): String =
         source.lines().joinToString("\n") { line ->
-            // In NIST EXEC85 format, column 7 'S' marks subprogram-only lines (commented out for main runs)
             val cleaned = if (line.length >= 7 && line[6] == 'S') {
                 line.substring(0, 6) + "*" + line.substring(7)
             } else {

@@ -47,6 +47,7 @@ object IdentifierMapper {
         val camel = parts.joinToString("") { part ->
             part.lowercase().replaceFirstChar { it.uppercaseChar() }
         }
-        return if (camel.isNotEmpty() && camel[0].isDigit()) "G$camel" else camel
+        val base = if (camel.isNotEmpty() && camel[0].isDigit()) "G$camel" else camel
+        return if (base == toKotlinIdentifier(cobolName)) "${base}Group" else base
     }
 }

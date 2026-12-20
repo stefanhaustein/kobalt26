@@ -10,6 +10,7 @@ dependencies {
 
     testImplementation(project(":runtime"))
     testImplementation(project(":transpiler"))
+    testImplementation(libs.kotlin.compiler.embeddable)
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

@@ -9,7 +9,9 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
     init {
         for (fd in program.fileDescs) {
-            indexItem(fd.recordItem, emptyList())
+            for (rec in fd.recordItems) {
+                indexItem(rec, emptyList())
+            }
         }
         for (item in program.dataItems) {
             indexItem(item, emptyList())
@@ -73,22 +75,25 @@ class SymbolResolver(private val program: CobolProgramIr) {
             }
         }
         val resolvedPath = matching.single()
-        val occursDepth = if (ref.subscript != null) {
-            (0 until resolvedPath.size).firstOrNull { d ->
+        val occursDepths = if (ref.subscripts.isNotEmpty()) {
+            val found = (0 until resolvedPath.size).filter { d ->
                 resolvedPath.subList(0, d + 1) in occursPaths
-            } ?: resolvedPath.lastIndex
+            }
+            if (found.isNotEmpty()) found else listOf(resolvedPath.lastIndex)
         } else {
-            null
+            emptyList()
         }
         return ref.copy(
-            subscript = ref.subscript?.let(::resolveExpr),
+            subscripts = ref.subscripts.map(::resolveExpr),
             refMod = ref.refMod?.let { rm ->
                 rm.copy(start = resolveExpr(rm.start), length = rm.length?.let(::resolveExpr))
             },
             resolvedPath = resolvedPath,
-            occursDepth = occursDepth,
+            occursDepths = occursDepths,
         )
     }
+
+    private fun resolveTarget(t: ArithTargetIr): ArithTargetIr = t.copy(ref = resolveRef(t.ref))
 
     private fun matchesQualifiers(path: List<String>, qualifiers: List<String>): Boolean {
         // COBOL qualifiers go innermost to outermost: A OF B OF C -> path contains C ... B ... A
@@ -124,45 +129,52 @@ class SymbolResolver(private val program: CobolProgramIr) {
             targets = stmt.targets.map(::resolveRef),
         )
         is StatementIr.Add -> stmt.copy(
-            source = resolveExpr(stmt.source),
-            target = stmt.target?.let(::resolveRef),
+            sources = stmt.sources.map(::resolveExpr),
+            toTargets = stmt.toTargets.map(::resolveTarget),
             toOperand = stmt.toOperand?.let(::resolveExpr),
-            giving = stmt.giving?.let(::resolveRef),
+            giving = stmt.giving.map(::resolveTarget),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
+            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
         is StatementIr.Subtract -> stmt.copy(
-            source = resolveExpr(stmt.source),
-            target = stmt.target?.let(::resolveRef),
+            sources = stmt.sources.map(::resolveExpr),
+            fromTargets = stmt.fromTargets.map(::resolveTarget),
             fromOperand = stmt.fromOperand?.let(::resolveExpr),
-            giving = stmt.giving?.let(::resolveRef),
+            giving = stmt.giving.map(::resolveTarget),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
+            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
         is StatementIr.Multiply -> stmt.copy(
             source = resolveExpr(stmt.source),
-            byOperand = resolveExpr(stmt.byOperand),
-            giving = stmt.giving?.let(::resolveRef),
+            byTargets = stmt.byTargets.map(::resolveTarget),
+            byOperand = stmt.byOperand?.let(::resolveExpr),
+            giving = stmt.giving.map(::resolveTarget),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
+            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
         is StatementIr.Divide -> stmt.copy(
             first = resolveExpr(stmt.first),
-            second = resolveExpr(stmt.second),
-            giving = stmt.giving?.let(::resolveRef),
+            secondTargets = stmt.secondTargets.map(::resolveTarget),
+            secondOperand = stmt.secondOperand?.let(::resolveExpr),
+            giving = stmt.giving.map(::resolveTarget),
             remainder = stmt.remainder?.let(::resolveRef),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
+            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
         is StatementIr.Initialize -> stmt.copy(targets = stmt.targets.map(::resolveRef))
         is StatementIr.Compute -> stmt.copy(
-            target = resolveRef(stmt.target),
+            targets = stmt.targets.map(::resolveTarget),
             expression = resolveExpr(stmt.expression),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
+            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
         is StatementIr.SetTrue -> {
-            val resolved = resolveRef(stmt.target)
-            mutableConditions.add(resolved.resolvedPath)
-            stmt.copy(target = resolved)
+            val resolved = stmt.targets.map(::resolveRef)
+            for (r in resolved) mutableConditions.add(r.resolvedPath)
+            stmt.copy(targets = resolved)
         }
         is StatementIr.SetIndex -> stmt.copy(
-            index = resolveRef(stmt.index),
+            indices = stmt.indices.map(::resolveRef),
             value = resolveExpr(stmt.value),
         )
         is StatementIr.StringStmt -> stmt.copy(

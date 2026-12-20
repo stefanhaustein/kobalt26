@@ -18,7 +18,7 @@ val QUOTE: FigurativeConstant = FigurativeConstant.QUOTES
 val LOW_VALUES: FigurativeConstant = FigurativeConstant.LOW_VALUES
 val HIGH_VALUES: FigurativeConstant = FigurativeConstant.HIGH_VALUES
 
-abstract class CobolItem {
+abstract class CobolItem : Comparable<CobolItem> {
     var cobolName: String = ""
         internal set
 
@@ -73,6 +73,42 @@ abstract class CobolItem {
         ensureBound()
         return encoding.decode(buffer, absoluteOffset, byteLength)
     }
+
+    override operator fun compareTo(other: CobolItem): Int {
+        ensureBound()
+        other.ensureBound()
+        return encoding.compareBytes(
+            buffer, absoluteOffset, byteLength,
+            other.buffer, other.absoluteOffset, other.byteLength,
+        )
+    }
+
+    open operator fun compareTo(other: String): Int {
+        ensureBound()
+        val encoded = encoding.encode(other)
+        return encoding.compareBytes(buffer, absoluteOffset, byteLength, encoded, 0, encoded.size)
+    }
+
+    open operator fun compareTo(other: FigurativeConstant): Int {
+        ensureBound()
+        val fill = figurativeFillByte(other)
+        val expected = ByteArray(byteLength) { fill }
+        return encoding.compareBytes(buffer, absoluteOffset, byteLength, expected, 0, expected.size)
+    }
+
+    protected fun figurativeFillByte(constant: FigurativeConstant): Byte = when (constant) {
+        FigurativeConstant.SPACES -> encoding.spaceByte
+        FigurativeConstant.ZEROS -> encoding.zeroByte
+        FigurativeConstant.QUOTES -> encoding.quoteByte
+        FigurativeConstant.LOW_VALUES -> 0x00.toByte()
+        FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
+    }
+
+    open fun isEqualTo(other: CobolItem): Boolean = compareTo(other) == 0
+
+    open fun isEqualTo(other: String): Boolean = compareTo(other) == 0
+
+    open fun isEqualTo(other: FigurativeConstant): Boolean = compareTo(other) == 0
 
     fun slice(start: Int, length: Int? = null): CobolField {
         ensureBound()

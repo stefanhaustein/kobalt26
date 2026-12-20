@@ -7,6 +7,7 @@ parsek = "0.30.0"
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+kotlin-compiler-embeddable = { module = "org.jetbrains.kotlin:kotlin-compiler-embeddable", version.ref = "kotlin" }
 parsek-core = { module = "org.kobjects.parsek:core", version.ref = "parsek" }
 
 [plugins]

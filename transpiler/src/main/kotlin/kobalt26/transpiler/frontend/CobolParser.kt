@@ -1,6 +1,7 @@
 package kobalt26.transpiler.frontend
 
 import kobalt26.transpiler.emit.IdentifierMapper
+import kobalt26.transpiler.ir.ArithTargetIr
 import kobalt26.transpiler.ir.CobolProgramIr
 import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
@@ -131,6 +132,7 @@ class CobolParser(
         var status: FieldRefIr? = null
 
         while (!scanner.eof && !isSymbol(".")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             when {
                 scanner.tryConsume("ASSIGN") -> {
                     scanner.tryConsume("TO")
@@ -180,7 +182,11 @@ class CobolParser(
             val fdName = currentFdName ?: return
             val built = buildDataHierarchy(currentFdFlat)
             if (built.isNotEmpty()) {
-                fileDescs.add(FileDescIr(fdName, built.first()))
+                val primary = built.first()
+                val withRedefines = listOf(primary) + built.drop(1).map { alt ->
+                    if (alt.redefines == null) alt.copy(redefines = primary.name) else alt
+                }
+                fileDescs.add(FileDescIr(fdName, withRedefines))
             }
             currentFdName = null
             currentFdFlat = mutableListOf()
@@ -296,6 +302,7 @@ class CobolParser(
         val indexedBy = mutableListOf<String>()
 
         while (!scanner.eof && !isSymbol(".")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             when {
                 scanner.tryConsume("PIC") || scanner.tryConsume("PICTURE") -> {
                     scanner.tryConsume("IS")
@@ -531,7 +538,7 @@ class CobolParser(
                 scanner.consume(".")
                 val secStmts = mutableListOf<StatementIr>()
                 while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
-                    if (scanner.tryConsume(".")) continue
+                    if (scanner.tryConsume(".") || scanner.tryConsume(",") || scanner.tryConsume(";")) continue
                     secStmts.add(parseStatement())
                 }
                 paragraphs.add(ParagraphIr(secName, secStmts))
@@ -546,7 +553,7 @@ class CobolParser(
             scanner.consume(".")
             val stmts = mutableListOf<StatementIr>()
             while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
-                if (scanner.tryConsume(".")) continue
+                if (scanner.tryConsume(".") || scanner.tryConsume(",") || scanner.tryConsume(";")) continue
                 stmts.add(parseStatement())
             }
             paragraphs.add(ParagraphIr(name, stmts))
@@ -570,6 +577,7 @@ class CobolParser(
     private fun parseStatementsUntil(vararg terminators: String): List<StatementIr> {
         val stmts = mutableListOf<StatementIr>()
         while (!scanner.eof && !isSymbol(".") && !isSectionHeader() && !isParagraphHeader()) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             if (scanner.current.type == CobolTokenType.WORD
                 && scanner.current.text in terminators
             ) {
@@ -629,85 +637,112 @@ class CobolParser(
         val targets = mutableListOf<FieldRefIr>()
         targets.add(parseFieldRef())
         while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             targets.add(parseFieldRef())
         }
         return StatementIr.Move(source, targets)
     }
 
+    private fun parseArithTargets(vararg stopWords: String): List<ArithTargetIr> {
+        val targets = mutableListOf<ArithTargetIr>()
+        while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+            if (scanner.current.type == CobolTokenType.WORD && scanner.current.text in stopWords) break
+            val ref = parseFieldRef()
+            val rounded = scanner.tryConsume("ROUNDED")
+            targets.add(ArithTargetIr(ref, rounded))
+        }
+        return targets
+    }
+
     private fun parseAdd(): StatementIr.Add {
         scanner.consume("ADD")
-        val source = parseAtomExpr()
-        scanner.consume("TO")
-        val second = parseAtomExpr()
-        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
-        val rounded = scanner.tryConsume("ROUNDED")
-        val onSizeError = parseOptionalOnSizeError("END-ADD")
-        scanner.tryConsume("END-ADD")
-        return if (giving != null) {
-            StatementIr.Add(
-                source = source,
-                toOperand = second,
-                giving = giving,
-                rounded = rounded,
-                onSizeError = onSizeError,
-            )
-        } else {
-            val targetRef = (second as? ExprIr.Ref)?.ref
-                ?: throw scanner.exception("ADD TO target must be a data item")
-            StatementIr.Add(
-                source = source,
-                target = targetRef,
-                rounded = rounded,
-                onSizeError = onSizeError,
-            )
+        val sources = mutableListOf<ExprIr>()
+        while (!scanner.eof && !isWord("TO") && !isWord("GIVING")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+            sources.add(parseAtomExpr())
         }
+        var toTargets = emptyList<ArithTargetIr>()
+        var toOperand: ExprIr? = null
+        var giving = emptyList<ArithTargetIr>()
+
+        if (scanner.tryConsume("TO")) {
+            val firstTo = parseAtomExpr()
+            val firstRounded = scanner.tryConsume("ROUNDED")
+            if (scanner.tryConsume("GIVING")) {
+                toOperand = firstTo
+                giving = parseArithTargets("ON", "SIZE", "NOT", "END-ADD")
+            } else {
+                val firstRef = (firstTo as? ExprIr.Ref)?.ref
+                    ?: throw scanner.exception("ADD TO target must be a data item")
+                toTargets = listOf(ArithTargetIr(firstRef, firstRounded)) +
+                    parseArithTargets("ON", "SIZE", "NOT", "END-ADD")
+            }
+        } else if (scanner.tryConsume("GIVING")) {
+            giving = parseArithTargets("ON", "SIZE", "NOT", "END-ADD")
+        } else {
+            throw scanner.exception("Expected TO or GIVING in ADD")
+        }
+
+        val (onErr, notOnErr) = parseSizeErrorClauses("END-ADD")
+        scanner.tryConsume("END-ADD")
+        return StatementIr.Add(sources, toTargets, toOperand, giving, onErr, notOnErr)
     }
 
     private fun parseSubtract(): StatementIr.Subtract {
         scanner.consume("SUBTRACT")
-        val source = parseAtomExpr()
-        scanner.consume("FROM")
-        val second = parseAtomExpr()
-        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
-        val rounded = scanner.tryConsume("ROUNDED")
-        val onSizeError = parseOptionalOnSizeError("END-SUBTRACT")
-        scanner.tryConsume("END-SUBTRACT")
-        return if (giving != null) {
-            StatementIr.Subtract(
-                source = source,
-                fromOperand = second,
-                giving = giving,
-                rounded = rounded,
-                onSizeError = onSizeError,
-            )
-        } else {
-            val targetRef = (second as? ExprIr.Ref)?.ref
-                ?: throw scanner.exception("SUBTRACT FROM target must be a data item")
-            StatementIr.Subtract(
-                source = source,
-                target = targetRef,
-                rounded = rounded,
-                onSizeError = onSizeError,
-            )
+        val sources = mutableListOf<ExprIr>()
+        while (!scanner.eof && !isWord("FROM")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+            sources.add(parseAtomExpr())
         }
+        scanner.consume("FROM")
+        val firstFrom = parseAtomExpr()
+        val firstRounded = scanner.tryConsume("ROUNDED")
+
+        var fromTargets = emptyList<ArithTargetIr>()
+        var fromOperand: ExprIr? = null
+        var giving = emptyList<ArithTargetIr>()
+
+        if (scanner.tryConsume("GIVING")) {
+            fromOperand = firstFrom
+            giving = parseArithTargets("ON", "SIZE", "NOT", "END-SUBTRACT")
+        } else {
+            val firstRef = (firstFrom as? ExprIr.Ref)?.ref
+                ?: throw scanner.exception("SUBTRACT FROM target must be a data item")
+            fromTargets = listOf(ArithTargetIr(firstRef, firstRounded)) +
+                parseArithTargets("ON", "SIZE", "NOT", "END-SUBTRACT")
+        }
+
+        val (onErr, notOnErr) = parseSizeErrorClauses("END-SUBTRACT")
+        scanner.tryConsume("END-SUBTRACT")
+        return StatementIr.Subtract(sources, fromTargets, fromOperand, giving, onErr, notOnErr)
     }
 
     private fun parseMultiply(): StatementIr.Multiply {
         scanner.consume("MULTIPLY")
         val source = parseAtomExpr()
         scanner.consume("BY")
-        val second = parseAtomExpr()
-        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
-        val rounded = scanner.tryConsume("ROUNDED")
-        val onSizeError = parseOptionalOnSizeError("END-MULTIPLY")
+        val firstBy = parseAtomExpr()
+        val firstRounded = scanner.tryConsume("ROUNDED")
+
+        var byTargets = emptyList<ArithTargetIr>()
+        var byOperand: ExprIr? = null
+        var giving = emptyList<ArithTargetIr>()
+
+        if (scanner.tryConsume("GIVING")) {
+            byOperand = firstBy
+            giving = parseArithTargets("ON", "SIZE", "NOT", "END-MULTIPLY")
+        } else {
+            val firstRef = (firstBy as? ExprIr.Ref)?.ref
+                ?: throw scanner.exception("MULTIPLY BY target must be a data item")
+            byTargets = listOf(ArithTargetIr(firstRef, firstRounded)) +
+                parseArithTargets("ON", "SIZE", "NOT", "END-MULTIPLY")
+        }
+
+        val (onErr, notOnErr) = parseSizeErrorClauses("END-MULTIPLY")
         scanner.tryConsume("END-MULTIPLY")
-        return StatementIr.Multiply(
-            source = source,
-            byOperand = second,
-            giving = giving,
-            rounded = rounded,
-            onSizeError = onSizeError,
-        )
+        return StatementIr.Multiply(source, byTargets, byOperand, giving, onErr, notOnErr)
     }
 
     private fun parseDivide(): StatementIr.Divide {
@@ -718,21 +753,35 @@ class CobolParser(
             scanner.tryConsume("BY") -> true
             else -> throw scanner.exception("Expected INTO or BY in DIVIDE")
         }
-        val second = parseAtomExpr()
-        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
-        var rounded = scanner.tryConsume("ROUNDED")
+        val firstSecond = parseAtomExpr()
+        val firstRounded = scanner.tryConsume("ROUNDED")
+
+        var secondTargets = emptyList<ArithTargetIr>()
+        var secondOperand: ExprIr? = null
+        var giving = emptyList<ArithTargetIr>()
+
+        if (scanner.tryConsume("GIVING")) {
+            secondOperand = firstSecond
+            giving = parseArithTargets("REMAINDER", "ON", "SIZE", "NOT", "END-DIVIDE")
+        } else {
+            val firstRef = (firstSecond as? ExprIr.Ref)?.ref
+                ?: throw scanner.exception("DIVIDE INTO target must be a data item")
+            secondTargets = listOf(ArithTargetIr(firstRef, firstRounded)) +
+                parseArithTargets("REMAINDER", "ON", "SIZE", "NOT", "END-DIVIDE")
+        }
+
         val remainder = if (scanner.tryConsume("REMAINDER")) parseFieldRef() else null
-        if (!rounded) rounded = scanner.tryConsume("ROUNDED")
-        val onSizeError = parseOptionalOnSizeError("END-DIVIDE")
+        val (onErr, notOnErr) = parseSizeErrorClauses("END-DIVIDE")
         scanner.tryConsume("END-DIVIDE")
         return StatementIr.Divide(
             first = first,
-            second = second,
+            secondTargets = secondTargets,
+            secondOperand = secondOperand,
             isBy = isBy,
             giving = giving,
             remainder = remainder,
-            rounded = rounded,
-            onSizeError = onSizeError,
+            onSizeError = onErr,
+            notOnSizeError = notOnErr,
         )
     }
 
@@ -741,6 +790,7 @@ class CobolParser(
         val targets = mutableListOf<FieldRefIr>()
         targets.add(parseFieldRef())
         while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             targets.add(parseFieldRef())
         }
         return StatementIr.Initialize(targets)
@@ -748,43 +798,84 @@ class CobolParser(
 
     private fun parseCompute(): StatementIr.Compute {
         scanner.consume("COMPUTE")
-        val target = parseFieldRef()
-        val rounded = scanner.tryConsume("ROUNDED")
+        val targets = mutableListOf<ArithTargetIr>()
+        while (!scanner.eof && !isSymbol("=")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+            val ref = parseFieldRef()
+            val rounded = scanner.tryConsume("ROUNDED")
+            targets.add(ArithTargetIr(ref, rounded))
+        }
         scanner.consume("=")
         val expr = parseExpr()
-        val onSizeError = parseOptionalOnSizeError("END-COMPUTE")
+        val (onErr, notOnErr) = parseSizeErrorClauses("END-COMPUTE")
         scanner.tryConsume("END-COMPUTE")
-        return StatementIr.Compute(target, expr, rounded, onSizeError)
+        return StatementIr.Compute(targets, expr, onErr, notOnErr)
     }
 
-    private fun parseOptionalOnSizeError(endKeyword: String): List<StatementIr> {
-        val hasOn = scanner.tryConsume("ON")
-        if (hasOn || isWord("SIZE")) {
-            scanner.consume("SIZE")
-            scanner.consume("ERROR")
-            return parseStatementsUntil(endKeyword, "NOT", "ELSE", "END-IF", "WHEN", "END-EVALUATE")
+    private var insideSizeErrorClause = false
+
+    private fun parseSizeErrorClauses(endKeyword: String): Pair<List<StatementIr>, List<StatementIr>> {
+        var onErr = emptyList<StatementIr>()
+        var notOnErr = emptyList<StatementIr>()
+        val stopSet = arrayOf(
+            endKeyword, "NOT", "ELSE", "WHEN",
+            "END-ADD", "END-SUBTRACT", "END-MULTIPLY", "END-DIVIDE", "END-COMPUTE",
+            "END-IF", "END-EVALUATE", "END-PERFORM", "END-READ",
+            "END-STRING", "END-UNSTRING", "END-SEARCH",
+        )
+        while (!scanner.eof && !isSymbol(".")) {
+            if (isWord("ON") || isWord("SIZE")) {
+                scanner.tryConsume("ON")
+                if (scanner.tryConsume("SIZE")) {
+                    scanner.consume("ERROR")
+                    val prev = insideSizeErrorClause
+                    insideSizeErrorClause = true
+                    onErr = parseStatementsUntil(*stopSet)
+                    insideSizeErrorClause = prev
+                    continue
+                }
+            }
+            if ((!insideSizeErrorClause || onErr.isNotEmpty())
+                && isWord("NOT")
+                && (scanner.lookAhead(1).text == "ON" || scanner.lookAhead(1).text == "SIZE")
+            ) {
+                scanner.consume("NOT")
+                scanner.tryConsume("ON")
+                scanner.consume("SIZE")
+                scanner.consume("ERROR")
+                val prev = insideSizeErrorClause
+                insideSizeErrorClause = true
+                notOnErr = parseStatementsUntil(*stopSet)
+                insideSizeErrorClause = prev
+                continue
+            }
+            break
         }
-        return emptyList()
+        return onErr to notOnErr
     }
 
     private fun parseSet(): StatementIr {
         scanner.consume("SET")
-        val target = parseFieldRef()
+        val targets = mutableListOf<FieldRefIr>()
+        while (!scanner.eof && !isWord("TO") && !isWord("UP") && !isWord("DOWN")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+            targets.add(parseFieldRef())
+        }
         return when {
             scanner.tryConsume("TO") -> {
                 if (scanner.tryConsume("TRUE")) {
-                    StatementIr.SetTrue(target)
+                    StatementIr.SetTrue(targets)
                 } else {
-                    StatementIr.SetIndex(target, "TO", parseAtomExpr())
+                    StatementIr.SetIndex(targets, "TO", parseAtomExpr())
                 }
             }
             scanner.tryConsume("UP") -> {
                 scanner.consume("BY")
-                StatementIr.SetIndex(target, "UP", parseAtomExpr())
+                StatementIr.SetIndex(targets, "UP", parseAtomExpr())
             }
             scanner.tryConsume("DOWN") -> {
                 scanner.consume("BY")
-                StatementIr.SetIndex(target, "DOWN", parseAtomExpr())
+                StatementIr.SetIndex(targets, "DOWN", parseAtomExpr())
             }
             else -> throw scanner.exception("Expected TO, UP BY, or DOWN BY in SET")
         }
@@ -815,6 +906,7 @@ class CobolParser(
         var notOnOverflow = emptyList<StatementIr>()
 
         while (!scanner.eof && !isSymbol(".")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             when {
                 scanner.tryConsume("WITH") || isWord("POINTER") -> {
                     scanner.consume("POINTER")
@@ -864,6 +956,7 @@ class CobolParser(
         var notOnOverflow = emptyList<StatementIr>()
 
         while (!scanner.eof && !isSymbol(".")) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             when {
                 scanner.tryConsume("WITH") || isWord("POINTER") -> {
                     scanner.consume("POINTER")
@@ -1321,27 +1414,36 @@ class CobolParser(
         while (scanner.tryConsume("OF") || scanner.tryConsume("IN")) {
             qualifiers.add(scanner.consume(CobolTokenType.WORD).text)
         }
-        var subscript: ExprIr? = null
+        val subscripts = mutableListOf<ExprIr>()
         var refMod: RefModIr? = null
         if (scanner.tryConsume("(")) {
-            val first = parseExpr()
+            val first = arithParser.parseExpression(scanner, Unit)
             if (scanner.tryConsume(":")) {
-                val len = if (isSymbol(")")) null else parseExpr()
+                val len = if (isSymbol(")")) null else arithParser.parseExpression(scanner, Unit)
                 scanner.consume(")")
                 refMod = RefModIr(first, len)
             } else {
+                subscripts.add(first)
+                while (!scanner.eof && !isSymbol(")")) {
+                    scanner.tryConsume(",")
+                    subscripts.add(arithParser.parseExpression(scanner, Unit))
+                }
                 scanner.consume(")")
-                subscript = first
                 if (scanner.tryConsume("(")) {
-                    val start = parseExpr()
+                    val start = arithParser.parseExpression(scanner, Unit)
                     scanner.consume(":")
-                    val len = if (isSymbol(")")) null else parseExpr()
+                    val len = if (isSymbol(")")) null else arithParser.parseExpression(scanner, Unit)
                     scanner.consume(")")
                     refMod = RefModIr(start, len)
                 }
             }
         }
-        return FieldRefIr(name = name, qualifiers = qualifiers, subscript = subscript, refMod = refMod)
+        return FieldRefIr(
+            name = name,
+            qualifiers = qualifiers,
+            subscripts = subscripts,
+            refMod = refMod,
+        )
     }
 
     private fun isWord(word: String): Boolean =

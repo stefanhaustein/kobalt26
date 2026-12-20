@@ -8,7 +8,7 @@ import java.math.RoundingMode
 class CobolField(
     val pic: PicSpec,
     internal val initialValue: Any? = null,
-) : CobolItem(), Comparable<CobolItem> {
+) : CobolItem() {
 
     override val byteLength: Int = pic.byteLength
 
@@ -166,7 +166,7 @@ class CobolField(
         }
     }
 
-    override fun compareTo(other: CobolItem): Int {
+    override operator fun compareTo(other: CobolItem): Int {
         ensureBound()
         other.ensureBound()
         if (this.pic.category == PicCategory.NUMERIC
@@ -189,19 +189,21 @@ class CobolField(
 
     operator fun compareTo(other: BigDecimal): Int = decimal().compareTo(other)
 
-    operator fun compareTo(other: String): Int {
+    override operator fun compareTo(other: FigurativeConstant): Int {
         ensureBound()
-        val encoded = encoding.encode(other)
-        return encoding.compareBytes(buffer, absoluteOffset, byteLength, encoded, 0, encoded.size)
+        if (other == FigurativeConstant.ZEROS && pic.category == PicCategory.NUMERIC) {
+            return decimal().compareTo(BigDecimal.ZERO)
+        }
+        return super.compareTo(other)
     }
-
-    fun isEqualTo(other: String): Boolean = compareTo(other) == 0
 
     fun isEqualTo(other: Int): Boolean = compareTo(other) == 0
 
-    fun isEqualTo(other: BigDecimal): Boolean = compareTo(other) == 0
+    fun isEqualTo(other: Long): Boolean = compareTo(other) == 0
 
-    fun isEqualTo(other: CobolItem): Boolean = compareTo(other) == 0
+    fun isEqualTo(other: Double): Boolean = compareTo(other) == 0
+
+    fun isEqualTo(other: BigDecimal): Boolean = compareTo(other) == 0
 
     operator fun plus(other: CobolField): BigDecimal = decimal().add(other.decimal())
     operator fun plus(other: Int): BigDecimal = decimal().add(BigDecimal.valueOf(other.toLong()))

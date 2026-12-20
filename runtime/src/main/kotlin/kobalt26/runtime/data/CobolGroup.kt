@@ -12,6 +12,10 @@ class CobolIndex(
     var cobolName: String = ""
         internal set
 
+    operator fun plus(offset: Int): Int = value + offset
+    operator fun minus(offset: Int): Int = value - offset
+    operator fun plus(offset: CobolField): Int = value + offset.intValue()
+    operator fun minus(offset: CobolField): Int = value - offset.intValue()
     operator fun compareTo(other: Int): Int = value.compareTo(other)
     operator fun compareTo(other: CobolIndex): Int = value.compareTo(other.value)
 }

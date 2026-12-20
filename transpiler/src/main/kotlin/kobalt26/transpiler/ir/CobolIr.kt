@@ -26,7 +26,7 @@ data class FileSelectIr(
 
 data class FileDescIr(
     val fileName: String,
-    val recordItem: DataItemIr,
+    val recordItems: List<DataItemIr>,
 )
 
 sealed interface ValueSpecIr {
@@ -67,10 +67,15 @@ data class RefModIr(
 data class FieldRefIr(
     val name: String,
     val qualifiers: List<String> = emptyList(),
-    val subscript: ExprIr? = null,
+    val subscripts: List<ExprIr> = emptyList(),
     val refMod: RefModIr? = null,
     val resolvedPath: List<String> = emptyList(),
-    val occursDepth: Int? = null,
+    val occursDepths: List<Int> = emptyList(),
+)
+
+data class ArithTargetIr(
+    val ref: FieldRefIr,
+    val rounded: Boolean = false,
 )
 
 data class StringPartIr(
@@ -130,47 +135,49 @@ data class WhenBranchIr(
 sealed interface StatementIr {
     data class Move(val source: ExprIr, val targets: List<FieldRefIr>) : StatementIr
     data class Add(
-        val source: ExprIr,
-        val target: FieldRefIr? = null,
+        val sources: List<ExprIr>,
+        val toTargets: List<ArithTargetIr> = emptyList(),
         val toOperand: ExprIr? = null,
-        val giving: FieldRefIr? = null,
-        val rounded: Boolean = false,
+        val giving: List<ArithTargetIr> = emptyList(),
         val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
     data class Subtract(
-        val source: ExprIr,
-        val target: FieldRefIr? = null,
+        val sources: List<ExprIr>,
+        val fromTargets: List<ArithTargetIr> = emptyList(),
         val fromOperand: ExprIr? = null,
-        val giving: FieldRefIr? = null,
-        val rounded: Boolean = false,
+        val giving: List<ArithTargetIr> = emptyList(),
         val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
     data class Multiply(
         val source: ExprIr,
-        val byOperand: ExprIr,
-        val giving: FieldRefIr? = null,
-        val rounded: Boolean = false,
+        val byTargets: List<ArithTargetIr> = emptyList(),
+        val byOperand: ExprIr? = null,
+        val giving: List<ArithTargetIr> = emptyList(),
         val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
     data class Divide(
         val first: ExprIr,
-        val second: ExprIr,
+        val secondTargets: List<ArithTargetIr> = emptyList(),
+        val secondOperand: ExprIr? = null,
         val isBy: Boolean,
-        val giving: FieldRefIr? = null,
+        val giving: List<ArithTargetIr> = emptyList(),
         val remainder: FieldRefIr? = null,
-        val rounded: Boolean = false,
         val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
     data class Initialize(val targets: List<FieldRefIr>) : StatementIr
     data class Compute(
-        val target: FieldRefIr,
+        val targets: List<ArithTargetIr>,
         val expression: ExprIr,
-        val rounded: Boolean = false,
         val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
-    data class SetTrue(val target: FieldRefIr) : StatementIr
+    data class SetTrue(val targets: List<FieldRefIr>) : StatementIr
     data class SetIndex(
-        val index: FieldRefIr,
+        val indices: List<FieldRefIr>,
         val mode: String,
         val value: ExprIr,
     ) : StatementIr

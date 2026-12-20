@@ -8,6 +8,47 @@ import kotlin.reflect.KProperty
 
 sealed interface CobolVaryingTarget
 
+internal fun CobolVaryingTarget.setVaryingValue(value: Any) {
+    when (this) {
+        is CobolIndex -> this.value = toIndexInt(value)
+        is CobolField -> when (value) {
+            is Number -> assignDecimal(value.toCobolDecimal())
+            is CobolField -> assignDecimal(value.decimal())
+            is CobolIndex -> assignDecimal(BigDecimal.valueOf(value.value.toLong()))
+            is FigurativeConstant -> assignFigurative(value)
+            else -> throw IllegalArgumentException("Unsupported VARYING FROM value: $value")
+        }
+    }
+}
+
+internal fun CobolVaryingTarget.addVaryingDelta(delta: Any) {
+    when (this) {
+        is CobolIndex -> this.value += toIndexInt(delta)
+        is CobolField -> {
+            val step = when (delta) {
+                is Number -> delta.toCobolDecimal()
+                is CobolField -> delta.decimal()
+                is CobolIndex -> BigDecimal.valueOf(delta.value.toLong())
+                is FigurativeConstant -> {
+                    require(delta == FigurativeConstant.ZEROS) {
+                        "Expected ZEROS as numeric figurative operand, got $delta"
+                    }
+                    BigDecimal.ZERO
+                }
+                else -> throw IllegalArgumentException("Unsupported VARYING BY value: $delta")
+            }
+            assignDecimal(decimal().add(step))
+        }
+    }
+}
+
+internal fun toIndexInt(value: Any): Int = when (value) {
+    is Number -> value.toInt()
+    is CobolField -> value.intValue()
+    is CobolIndex -> value.value
+    else -> throw IllegalArgumentException("Expected index value, got $value")
+}
+
 class CobolIndex(
     var value: Int = 1,
 ) : CobolVaryingTarget {

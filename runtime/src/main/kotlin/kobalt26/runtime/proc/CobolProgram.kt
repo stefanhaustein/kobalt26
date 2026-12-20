@@ -14,6 +14,8 @@ import kobalt26.runtime.data.PicCategory
 import kobalt26.runtime.data.PicSpec
 import kobalt26.runtime.data.SignMode
 import kobalt26.runtime.data.Usage
+import kobalt26.runtime.data.addVaryingDelta
+import kobalt26.runtime.data.setVaryingValue
 import kobalt26.runtime.data.toCobolDecimal
 import kobalt26.runtime.data.toConditionMatcher
 import kobalt26.runtime.encoding.CobolEncoding
@@ -362,23 +364,12 @@ abstract class CobolProgram(
     }
 
     fun run() {
-        if (!initialized) {
-            initialize()
-        }
-        if (paragraphs.isEmpty()) return
-        try {
-            executeRange(startIndex = 0, thruIndex = -1)
-        } catch (_: StopRunSignal) {
-            // Normal termination via STOP RUN
-        } catch (_: GoBackSignal) {
-            // Normal termination of top-level program via GOBACK
-        }
+        ensureInitialized()
+        runProcedure(catchStopRun = true)
     }
 
     fun invokeSubprogram(vararg args: CobolItem) {
-        if (!initialized) {
-            initialize()
-        }
+        ensureInitialized()
         val params = linkageParams()
         require(args.size >= params.size) {
             "Subprogram ${this::class.simpleName} expects ${params.size} USING args, " +
@@ -389,24 +380,27 @@ abstract class CobolProgram(
             arg.ensureBound()
             params[i].bindTo(arg.buffer, arg.absoluteOffset, arg.encoding)
         }
+        runProcedure(catchStopRun = false)
+    }
+
+    private fun ensureInitialized() {
+        if (!initialized) {
+            initialize()
+        }
+    }
+
+    private fun runProcedure(catchStopRun: Boolean) {
         if (paragraphs.isEmpty()) return
         try {
             executeRange(startIndex = 0, thruIndex = -1)
+        } catch (e: StopRunSignal) {
+            if (!catchStopRun) throw e
         } catch (_: GoBackSignal) {
-            // Normal return to caller via GOBACK
+            // Normal termination / return to caller via GOBACK
         }
     }
 
     protected fun <T : CobolProgram> callSubprogram(
-        key: Any,
-        factory: (CobolEncoding, Appendable) -> T,
-        vararg args: CobolItem,
-    ) {
-        val callee = calledPrograms.getOrPut(key) { factory(encoding, output) }
-        callee.invokeSubprogram(*args)
-    }
-
-    protected fun <T : CobolProgram> callSubprogramWithFs(
         key: Any,
         factory: (CobolEncoding, Appendable, CobolFileSystem) -> T,
         vararg args: CobolItem,
@@ -416,17 +410,10 @@ abstract class CobolProgram(
     }
 
     protected inline fun <reified T : CobolProgram> call(
-        noinline factory: (CobolEncoding, Appendable) -> T,
-        vararg args: CobolItem,
-    ) {
-        callSubprogram(T::class, factory, *args)
-    }
-
-    protected inline fun <reified T : CobolProgram> call(
         noinline factory: (CobolEncoding, Appendable, CobolFileSystem) -> T,
         vararg args: CobolItem,
     ) {
-        callSubprogramWithFs(T::class, factory, *args)
+        callSubprogram(T::class, factory, *args)
     }
 
     private fun executeRange(startIndex: Int, thruIndex: Int) {
@@ -488,14 +475,7 @@ abstract class CobolProgram(
     )
 
     protected fun varying(
-        variable: CobolField,
-        from: Any,
-        by: Any,
-        until: () -> Boolean,
-    ): VaryingClause = VaryingClause({ variable }, { from }, { by }, until)
-
-    protected fun varying(
-        variable: CobolIndex,
+        variable: CobolVaryingTarget,
         from: Any,
         by: Any,
         until: () -> Boolean,
@@ -540,24 +520,7 @@ abstract class CobolProgram(
     protected fun performVarying(
         target: KFunction0<Unit>,
         thru: KFunction0<Unit> = target,
-        variable: CobolField,
-        from: Any,
-        by: Any,
-        testAfter: Boolean = false,
-        until: () -> Boolean,
-    ) {
-        val start = resolveParagraph(target).index
-        val end = resolveThruIndex(thru)
-        val clause = VaryingClause({ variable }, { from }, { by }, until)
-        executePerformVarying(listOf(clause), testAfter) {
-            executeRange(startIndex = start, thruIndex = end)
-        }
-    }
-
-    protected fun performVarying(
-        target: KFunction0<Unit>,
-        thru: KFunction0<Unit> = target,
-        variable: CobolIndex,
+        variable: CobolVaryingTarget,
         from: Any,
         by: Any,
         testAfter: Boolean = false,
@@ -589,19 +552,7 @@ abstract class CobolProgram(
     }
 
     protected fun performVarying(
-        variable: CobolField,
-        from: Any,
-        by: Any,
-        testAfter: Boolean = false,
-        until: () -> Boolean,
-        body: () -> Unit,
-    ) {
-        val clause = VaryingClause({ variable }, { from }, { by }, until)
-        executePerformVarying(listOf(clause), testAfter, body)
-    }
-
-    protected fun performVarying(
-        variable: CobolIndex,
+        variable: CobolVaryingTarget,
         from: Any,
         by: Any,
         testAfter: Boolean = false,
@@ -651,7 +602,7 @@ abstract class CobolProgram(
     ) {
         require(clauses.isNotEmpty()) { "PERFORM VARYING requires at least one clause" }
         for (c in clauses) {
-            initVarying(c.variable(), c.from())
+            c.variable().setVaryingValue(c.from())
         }
         if (testAfter) {
             while (true) {
@@ -661,9 +612,9 @@ abstract class CobolProgram(
                     level--
                 }
                 if (level < 0) return
-                stepVarying(clauses[level].variable(), clauses[level].by())
+                clauses[level].variable().addVaryingDelta(clauses[level].by())
                 for (i in (level + 1)..clauses.lastIndex) {
-                    initVarying(clauses[i].variable(), clauses[i].from())
+                    clauses[i].variable().setVaryingValue(clauses[i].from())
                 }
             }
         } else {
@@ -672,42 +623,16 @@ abstract class CobolProgram(
                 if (clauses[level].until()) {
                     if (level == 0) return
                     level--
-                    stepVarying(clauses[level].variable(), clauses[level].by())
+                    clauses[level].variable().addVaryingDelta(clauses[level].by())
                     for (i in (level + 1)..clauses.lastIndex) {
-                        initVarying(clauses[i].variable(), clauses[i].from())
+                        clauses[i].variable().setVaryingValue(clauses[i].from())
                     }
                 } else if (level < clauses.lastIndex) {
                     level++
                 } else {
                     body()
-                    stepVarying(clauses[level].variable(), clauses[level].by())
+                    clauses[level].variable().addVaryingDelta(clauses[level].by())
                 }
-            }
-        }
-    }
-
-    private fun initVarying(variable: CobolVaryingTarget, from: Any) {
-        when (variable) {
-            is CobolIndex -> variable.value = CobolIndexOps.asIndexInt(from)
-            is CobolField -> when (from) {
-                is Number -> move(from, to = variable)
-                is CobolField -> move(from, to = variable)
-                is CobolIndex -> move(from.value, to = variable)
-                is FigurativeConstant -> move(from, to = variable)
-                else -> throw IllegalArgumentException("Unsupported VARYING FROM value: $from")
-            }
-        }
-    }
-
-    private fun stepVarying(variable: CobolVaryingTarget, by: Any) {
-        when (variable) {
-            is CobolIndex -> variable.value += CobolIndexOps.asIndexInt(by)
-            is CobolField -> when (by) {
-                is Number -> add(by, to = variable)
-                is CobolField -> add(by, to = variable)
-                is CobolIndex -> add(by.value, to = variable)
-                is FigurativeConstant -> add(by, to = variable)
-                else -> throw IllegalArgumentException("Unsupported VARYING BY value: $by")
             }
         }
     }
@@ -1219,9 +1144,11 @@ abstract class CobolProgram(
         }
     }
 
+    private fun fileFor(record: CobolItem): CobolFile<*> = recordToFile[record]
+        ?: throw IllegalStateException("No FD file registered for record '${record.cobolName}'")
+
     protected fun write(record: CobolItem, from: CobolItem? = null) {
-        val file = recordToFile[record]
-            ?: throw IllegalStateException("No FD file registered for record '${record.cobolName}'")
+        val file = fileFor(record)
         if (from != null) {
             move(from, to = record)
         }
@@ -1229,8 +1156,7 @@ abstract class CobolProgram(
     }
 
     protected fun write(record: CobolItem, from: String) {
-        val file = recordToFile[record]
-            ?: throw IllegalStateException("No FD file registered for record '${record.cobolName}'")
+        val file = fileFor(record)
         move(from, to = record)
         file.writeRecord(encoding)
     }
@@ -1313,39 +1239,26 @@ abstract class CobolProgram(
         CobolStringOps.executeInspectConverting(target, from, to, before, after, encoding)
     }
 
-    protected fun setIndex(index: CobolIndex, to: Any) {
-        index.value = CobolIndexOps.asIndexInt(to)
+    protected fun setIndex(target: CobolVaryingTarget, to: Any) {
+        target.setVaryingValue(CobolIndexOps.asIndexInt(to))
     }
 
-    protected fun setIndex(field: CobolField, to: Any) {
-        field.assignDecimal(BigDecimal.valueOf(CobolIndexOps.asIndexInt(to).toLong()))
+    protected fun setIndex(targets: List<CobolVaryingTarget>, to: Any) =
+        CobolIndexOps.setTargets(targets, to)
+
+    protected fun setIndexUp(target: CobolVaryingTarget, by: Any) {
+        target.addVaryingDelta(CobolIndexOps.asIndexInt(by))
     }
 
-    protected fun setIndex(targets: List<Any>, to: Any) = CobolIndexOps.setTargets(targets, to)
+    protected fun setIndexUp(targets: List<CobolVaryingTarget>, by: Any) =
+        CobolIndexOps.adjustTargets(targets, CobolIndexOps.asIndexInt(by))
 
-    protected fun setIndexUp(index: CobolIndex, by: Any) {
-        index.value += CobolIndexOps.asIndexInt(by)
+    protected fun setIndexDown(target: CobolVaryingTarget, by: Any) {
+        target.addVaryingDelta(-CobolIndexOps.asIndexInt(by))
     }
 
-    protected fun setIndexUp(field: CobolField, by: Any) {
-        val delta = CobolIndexOps.asIndexInt(by).toLong()
-        field.assignDecimal(field.decimal().add(BigDecimal.valueOf(delta)))
-    }
-
-    protected fun setIndexUp(targets: List<Any>, by: Any) =
-        CobolIndexOps.adjustTargets(targets, CobolIndexOps.asIndexInt(by), "SET UP")
-
-    protected fun setIndexDown(index: CobolIndex, by: Any) {
-        index.value -= CobolIndexOps.asIndexInt(by)
-    }
-
-    protected fun setIndexDown(field: CobolField, by: Any) {
-        val delta = CobolIndexOps.asIndexInt(by).toLong()
-        field.assignDecimal(field.decimal().subtract(BigDecimal.valueOf(delta)))
-    }
-
-    protected fun setIndexDown(targets: List<Any>, by: Any) =
-        CobolIndexOps.adjustTargets(targets, -CobolIndexOps.asIndexInt(by), "SET DOWN")
+    protected fun setIndexDown(targets: List<CobolVaryingTarget>, by: Any) =
+        CobolIndexOps.adjustTargets(targets, -CobolIndexOps.asIndexInt(by))
 
     // --- Symmetric literal comparison helpers ---
 
@@ -1370,22 +1283,7 @@ abstract class CobolProgram(
     protected fun search(
         table: CobolTable<*>,
         index: CobolIndex,
-        atEnd: (() -> Unit)? = null,
-        whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
-    ) = CobolIndexOps.executeSearch(table, index, null, atEnd, whenBranches)
-
-    protected fun search(
-        table: CobolTable<*>,
-        index: CobolIndex,
-        varying: CobolField,
-        atEnd: (() -> Unit)? = null,
-        whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
-    ) = CobolIndexOps.executeSearch(table, index, varying, atEnd, whenBranches)
-
-    protected fun search(
-        table: CobolTable<*>,
-        index: CobolIndex,
-        varying: CobolIndex,
+        varying: CobolVaryingTarget? = null,
         atEnd: (() -> Unit)? = null,
         whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
     ) = CobolIndexOps.executeSearch(table, index, varying, atEnd, whenBranches)

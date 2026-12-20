@@ -3,6 +3,7 @@
 package kobalt26.runtime
 
 import kobalt26.runtime.encoding.CobolEncoding
+import kobalt26.runtime.io.CobolFileSystem
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -122,7 +123,8 @@ class ControlFlowTest {
         class AdderSub(
             encoding: CobolEncoding,
             output: Appendable,
-        ) : CobolProgram(encoding, output) {
+            fileSystem: CobolFileSystem,
+        ) : CobolProgram(encoding, output, fileSystem) {
             val CALL_COUNT by pic("9(2)", value = 0)
             val LS_TARGET by linkagePic("9(4)")
             val LS_DELTA by linkagePic("9(2)")

@@ -1,7 +1,7 @@
 # kobalt26
 
 Design notes and minimal prototype for a COBOL DSL and runtime in Kotlin. The goal is to establish the
-feasibility of mechanical migrations of COBOL programs onto the JVM, so behavior can be
+feasibility of mechanical migrations of COBOL programs, so behavior can be
 tested against the original COBOL before refactoring into idiomatic Kotlin.
 
 Kotlin fits this approach because its pragmatic DSL features (property delegates, named and default
@@ -206,10 +206,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 66 / 95 | Remaining 29 use out-of-scope or unimplemented features (such as ACCEPT, ALTER, level-66 RENAMES, and switch-status conditions) |
-| Compiled with kotlinc | 66 / 66 | |
-| Executed to completion | 66 / 66 | |
-| Passed with 0 `FAIL*` lines | 64 / 66 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 66 | Remaining 29 use out-of-scope or unimplemented features (such as ACCEPT, ALTER, level-66 RENAMES, and switch-status conditions) |
+| Compiled with kotlinc | 66 | |
+| Executed to completion | 66 | |
+| Passed with 0 `FAIL*` lines | 64 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

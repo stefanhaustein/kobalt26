@@ -310,9 +310,7 @@ abstract class CobolProgram(
         for (rec in topLevelRecords) {
             val root = rec.redefinesTarget ?: rec.item
             val currentMax = backingSizes[root] ?: 0
-            if (rec.item.byteLength > currentMax) {
-                backingSizes[root] = rec.item.byteLength
-            }
+            backingSizes[root] = maxOf(currentMax, rec.item.byteLength)
         }
         val buffers = mutableMapOf<CobolItem, ByteArray>()
         for (rec in topLevelRecords) {
@@ -682,6 +680,7 @@ abstract class CobolProgram(
         is Long -> BigDecimal.valueOf(value)
         is Double -> BigDecimal.valueOf(value)
         is String -> BigDecimal(value)
+        FigurativeConstant.ZEROS -> BigDecimal.ZERO
         else -> throw IllegalArgumentException("Expected numeric operand, got $value")
     }
 

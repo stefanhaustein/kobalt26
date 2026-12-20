@@ -113,7 +113,7 @@ data class PicSpec(
     ): String? {
         require(category == PicCategory.NUMERIC_EDITED) { "PIC '$raw' is not numeric-edited" }
         val mode = if (rounded) RoundingMode.HALF_UP else RoundingMode.DOWN
-        var scaled = value.setScale(fractionalDigits, mode)
+        var scaled = value.setScale(decimalScale, mode)
         if (!signed) {
             scaled = scaled.abs()
         }
@@ -427,6 +427,8 @@ data class PicSpec(
             var inFraction = false
             var intDigits = 0
             var fracDigits = 0
+            var leadingP = 0
+            var trailingP = 0
             var signed = false
 
             for (sym in expanded) {
@@ -450,6 +452,17 @@ data class PicSpec(
                     "V" -> {
                         tokens.add(EditToken(EditTokenKind.IMPLIED_V))
                         inFraction = true
+                    }
+                    "P" -> {
+                        if (intDigits == 0 && fracDigits == 0) {
+                            if (!inFraction) {
+                                tokens.add(EditToken(EditTokenKind.IMPLIED_V))
+                                inFraction = true
+                            }
+                            leadingP++
+                        } else {
+                            trailingP++
+                        }
                     }
                     "," -> tokens.add(EditToken(EditTokenKind.COMMA))
                     "/" -> tokens.add(EditToken(EditTokenKind.SLASH))
@@ -519,6 +532,7 @@ data class PicSpec(
                 fractionalDigits = fracDigits,
                 charLength = 0,
                 editTokens = tokens,
+                decimalScale = fracDigits + leadingP - trailingP,
                 floatingChar = floatingChar,
                 blankWhenZero = blankWhenZero,
             )

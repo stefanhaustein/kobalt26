@@ -4,6 +4,7 @@ package kobalt26.runtime
 
 import kobalt26.runtime.data.COMP_3
 import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.ZEROS
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -117,5 +118,44 @@ class EditedPicAndVerbsTest {
 
         rec.ALPHA_ED.assignString("ABCDEFGH")
         assertEquals("AB CD0EF/GH", rec.ALPHA_ED.displayString())
+    }
+
+    @Test
+    fun editedPZeroByteIndexGroupZerosOperandAndAlphaIntCompare() {
+        val out = StringBuilder()
+
+        class IdxOnlyGroup : CobolGroup() {
+            val IDX_CHILD by cobolIndex()
+        }
+
+        class EdgeProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val IDX_GRP by group(::IdxOnlyGroup)
+            val ED_TRAIL_P by pic("ZZZPP")
+            val ED_LEAD_P by pic("PPZZZ")
+            val NUM_A by pic("9(4)", value = 12)
+            val NUM_RES by pic("9(4)", value = 0)
+            val ALPHA_DIGITS by pic("X(5)", value = "12345")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                setIndex(IDX_GRP.IDX_CHILD, to = 4)
+                move(12300, to = ED_TRAIL_P)
+                move(BigDecimal("0.00123"), to = ED_LEAD_P)
+                add(NUM_A, ZEROS, giving = NUM_RES)
+                display(
+                    "[", ED_TRAIL_P, "][", ED_LEAD_P, "]",
+                    ":", NUM_RES,
+                    ":", ALPHA_DIGITS.isEqualTo(12345),
+                    ":", IDX_GRP.IDX_CHILD.isEqualTo(4),
+                )
+                stopRun()
+            }
+        }
+
+        EdgeProg().run()
+        assertEquals("[123][123]:0012:true:true\n", out.toString())
     }
 }

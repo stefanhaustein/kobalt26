@@ -192,13 +192,33 @@ class CobolField(
         )
     }
 
-    operator fun compareTo(other: Int): Int = decimal().compareTo(BigDecimal.valueOf(other.toLong()))
+    operator fun compareTo(other: Int): Int =
+        if (pic.category == PicCategory.NUMERIC) {
+            decimal().compareTo(BigDecimal.valueOf(other.toLong()))
+        } else {
+            compareTo(other.toString())
+        }
 
-    operator fun compareTo(other: Long): Int = decimal().compareTo(BigDecimal.valueOf(other))
+    operator fun compareTo(other: Long): Int =
+        if (pic.category == PicCategory.NUMERIC) {
+            decimal().compareTo(BigDecimal.valueOf(other))
+        } else {
+            compareTo(other.toString())
+        }
 
-    operator fun compareTo(other: Double): Int = decimal().compareTo(BigDecimal.valueOf(other))
+    operator fun compareTo(other: Double): Int =
+        if (pic.category == PicCategory.NUMERIC) {
+            decimal().compareTo(BigDecimal.valueOf(other))
+        } else {
+            compareTo(other.toString())
+        }
 
-    operator fun compareTo(other: BigDecimal): Int = decimal().compareTo(other)
+    operator fun compareTo(other: BigDecimal): Int =
+        if (pic.category == PicCategory.NUMERIC) {
+            decimal().compareTo(other)
+        } else {
+            compareTo(other.toPlainString())
+        }
 
     operator fun compareTo(other: CobolIndex): Int = decimal().compareTo(BigDecimal.valueOf(other.value.toLong()))
 

@@ -1,6 +1,6 @@
 # kobalt26
 
-Prototype and design notes for a COBOL DSL and runtime in Kotlin. The goal is to establish the
+Design notes and minimal prototype for a COBOL DSL and runtime in Kotlin. The goal is to establish the
 feasibility of mechanical migration of COBOL programs onto the JVM, so behavior can be
 tested against the original COBOL before refactoring into idiomatic Kotlin.
 

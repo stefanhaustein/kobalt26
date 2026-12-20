@@ -74,7 +74,8 @@ object CobolTranspiler {
                 .sorted()
                 .forEach { cpyFile ->
                     val source = Files.readString(cpyFile)
-                    val emitted = transpileCopybook(source, packageName, copybookResolver = resolver)
+                    val emitted =
+                        transpileCopybook(source, packageName, copybookResolver = resolver)
                     if (emitted != null) {
                         val (className, kotlinCode) = emitted
                         Files.writeString(packageDir.resolve("$className.kt"), kotlinCode)

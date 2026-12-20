@@ -108,7 +108,9 @@ class CobolField(
         onSizeError: (() -> Unit)? = null,
     ): Boolean {
         ensureBound()
-        if (pic.category == PicCategory.ALPHANUMERIC || pic.category == PicCategory.ALPHANUMERIC_EDITED) {
+        if (pic.category == PicCategory.ALPHANUMERIC
+            || pic.category == PicCategory.ALPHANUMERIC_EDITED
+        ) {
             assignString(value.toPlainString())
             return false
         }

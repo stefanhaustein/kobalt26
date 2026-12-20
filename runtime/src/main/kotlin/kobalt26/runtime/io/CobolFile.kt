@@ -38,7 +38,8 @@ class LocalCobolFileSystem(
 
     override fun exists(assignName: String): Boolean = Files.isRegularFile(resolve(assignName))
 
-    override fun openInput(assignName: String): InputStream = Files.newInputStream(resolve(assignName))
+    override fun openInput(assignName: String): InputStream =
+        Files.newInputStream(resolve(assignName))
 
     override fun openOutput(assignName: String, append: Boolean): OutputStream {
         val path = resolve(assignName)

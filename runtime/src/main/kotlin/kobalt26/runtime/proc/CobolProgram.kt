@@ -325,7 +325,8 @@ abstract class CobolProgram(
         }
         val params = linkageParams()
         require(args.size >= params.size) {
-            "Subprogram ${this::class.simpleName} expects ${params.size} USING arguments, got ${args.size}"
+            "Subprogram ${this::class.simpleName} expects ${params.size} USING args, " +
+                "got ${args.size}"
         }
         for (i in params.indices) {
             val arg = args[i]
@@ -603,68 +604,15 @@ abstract class CobolProgram(
     protected fun target(field: CobolField, rounded: Boolean = false): ArithTarget =
         ArithTarget(field, rounded)
 
-    private fun figurativeToDecimal(value: FigurativeConstant): BigDecimal {
-        require(value == FigurativeConstant.ZEROS) {
-            "Expected ZEROS as numeric figurative operand, got $value"
-        }
-        return BigDecimal.ZERO
-    }
-
-    private fun asDecimal(value: Any): BigDecimal = when (value) {
-        is CobolField -> value.decimal()
-        is Number -> value.toCobolDecimal()
-        is FigurativeConstant -> figurativeToDecimal(value)
-        else -> throw IllegalArgumentException("Expected numeric operand, got $value")
-    }
-
-    private fun assignSingle(
-        target: CobolField,
-        value: BigDecimal,
-        rounded: Boolean,
-        onSizeError: (() -> Unit)?,
-        notOnSizeError: (() -> Unit)?,
-    ) {
-        val hadError = target.assignDecimal(value, rounded, onSizeError)
-        if (!hadError) {
-            notOnSizeError?.invoke()
-        }
-    }
-
-    private fun assignMany(
-        targets: List<ArithTarget>,
-        valueForTarget: (CobolField) -> BigDecimal,
-        onSizeError: (() -> Unit)?,
-        notOnSizeError: (() -> Unit)?,
-    ) {
-        // Compute all values before mutating any target (preserves COBOL simultaneous reads)
-        val computed = targets.map { it to valueForTarget(it.field) }
-        var anyError = false
-        val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
-            { anyError = true }
-        } else {
-            null
-        }
-        for ((t, v) in computed) {
-            if (t.field.assignDecimal(v, t.rounded, trapError)) {
-                anyError = true
-            }
-        }
-        if (anyError) {
-            onSizeError?.invoke()
-        } else {
-            notOnSizeError?.invoke()
-        }
-    }
-
     protected fun add(
         value: CobolField,
         to: CobolField,
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(to, to.decimal().add(value.decimal()), rounded, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.assignSingle(
+        to, to.decimal().add(value.decimal()), rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun add(
         value: Number,
@@ -672,15 +620,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            to,
-            to.decimal().add(value.toCobolDecimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        to, to.decimal().add(value.toCobolDecimal()), rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun add(
         value: FigurativeConstant,
@@ -688,15 +630,13 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            to,
-            to.decimal().add(figurativeToDecimal(value)),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        to,
+        to.decimal().add(CobolArithmetic.figurativeToDecimal(value)),
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun add(
         a: Any,
@@ -705,9 +645,13 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(giving, asDecimal(a).add(asDecimal(b)), rounded, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.assignSingle(
+        giving,
+        CobolArithmetic.asDecimal(a).add(CobolArithmetic.asDecimal(b)),
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun add(
         values: List<Any>,
@@ -715,19 +659,7 @@ abstract class CobolProgram(
         giving: List<ArithTarget>? = null,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        val sum = values.fold(BigDecimal.ZERO) { acc, v -> acc.add(asDecimal(v)) }
-        when {
-            giving != null -> assignMany(giving, { sum }, onSizeError, notOnSizeError)
-            to != null -> assignMany(
-                to,
-                { field -> field.decimal().add(sum) },
-                onSizeError,
-                notOnSizeError,
-            )
-            else -> throw IllegalArgumentException("add requires either 'to' or 'giving' targets")
-        }
-    }
+    ) = CobolArithmetic.addMany(values, to, giving, onSizeError, notOnSizeError)
 
     protected fun subtract(
         value: CobolField,
@@ -735,15 +667,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            from,
-            from.decimal().subtract(value.decimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        from, from.decimal().subtract(value.decimal()), rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun subtract(
         value: Number,
@@ -751,15 +677,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            from,
-            from.decimal().subtract(value.toCobolDecimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        from, from.decimal().subtract(value.toCobolDecimal()), rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun subtract(
         value: FigurativeConstant,
@@ -767,15 +687,13 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            from,
-            from.decimal().subtract(figurativeToDecimal(value)),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        from,
+        from.decimal().subtract(CobolArithmetic.figurativeToDecimal(value)),
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun subtract(
         value: Any,
@@ -784,30 +702,20 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            giving,
-            asDecimal(from).subtract(asDecimal(value)),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        giving,
+        CobolArithmetic.asDecimal(from).subtract(CobolArithmetic.asDecimal(value)),
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun subtract(
         values: List<Any>,
         from: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        val subtrahend = values.fold(BigDecimal.ZERO) { acc, v -> acc.add(asDecimal(v)) }
-        assignMany(
-            from,
-            { field -> field.decimal().subtract(subtrahend) },
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.subtractMany(values, from, onSizeError, notOnSizeError)
 
     protected fun subtract(
         values: List<Any>,
@@ -815,11 +723,7 @@ abstract class CobolProgram(
         giving: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        val subtrahend = values.fold(BigDecimal.ZERO) { acc, v -> acc.add(asDecimal(v)) }
-        val result = asDecimal(from).subtract(subtrahend)
-        assignMany(giving, { result }, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.subtractGivingMany(values, from, giving, onSizeError, notOnSizeError)
 
     protected fun multiply(
         value: CobolField,
@@ -827,15 +731,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            by,
-            value.decimal().multiply(by.decimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        by, value.decimal().multiply(by.decimal()), rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun multiply(
         value: Number,
@@ -843,15 +741,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            by,
-            value.toCobolDecimal().multiply(by.decimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        by, value.toCobolDecimal().multiply(by.decimal()), rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun multiply(
         value: FigurativeConstant,
@@ -859,56 +751,36 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            by,
-            figurativeToDecimal(value).multiply(by.decimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        by,
+        CobolArithmetic.figurativeToDecimal(value).multiply(by.decimal()),
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun multiply(
         value: CobolField,
         by: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        multiplyMany(value.decimal(), by, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.multiplyMany(value.decimal(), by, onSizeError, notOnSizeError)
 
     protected fun multiply(
         value: Number,
         by: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        multiplyMany(value.toCobolDecimal(), by, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.multiplyMany(value.toCobolDecimal(), by, onSizeError, notOnSizeError)
 
     protected fun multiply(
         value: FigurativeConstant,
         by: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        multiplyMany(figurativeToDecimal(value), by, onSizeError, notOnSizeError)
-    }
-
-    private fun multiplyMany(
-        factor: BigDecimal,
-        targets: List<ArithTarget>,
-        onSizeError: (() -> Unit)?,
-        notOnSizeError: (() -> Unit)?,
-    ) {
-        assignMany(
-            targets,
-            { field -> factor.multiply(field.decimal()) },
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.multiplyMany(
+        CobolArithmetic.figurativeToDecimal(value), by, onSizeError, notOnSizeError,
+    )
 
     protected fun multiply(
         value: Any,
@@ -917,15 +789,13 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            giving,
-            asDecimal(value).multiply(asDecimal(by)),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.assignSingle(
+        giving,
+        CobolArithmetic.asDecimal(value).multiply(CobolArithmetic.asDecimal(by)),
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun multiply(
         value: Any,
@@ -934,8 +804,8 @@ abstract class CobolProgram(
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        val product = asDecimal(value).multiply(asDecimal(by))
-        assignMany(giving, { product }, onSizeError, notOnSizeError)
+        val product = CobolArithmetic.asDecimal(value).multiply(CobolArithmetic.asDecimal(by))
+        CobolArithmetic.assignMany(giving, { product }, onSizeError, notOnSizeError)
     }
 
     protected fun divide(
@@ -944,9 +814,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivide(into.decimal(), divisor.decimal(), into, null, rounded, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.executeDivide(
+        into.decimal(), divisor.decimal(), into, null, rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun divide(
         divisor: Number,
@@ -954,17 +824,9 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivide(
-            into.decimal(),
-            divisor.toCobolDecimal(),
-            into,
-            null,
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.executeDivide(
+        into.decimal(), divisor.toCobolDecimal(), into, null, rounded, onSizeError, notOnSizeError,
+    )
 
     protected fun divide(
         divisor: FigurativeConstant,
@@ -972,44 +834,42 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivide(
-            into.decimal(),
-            figurativeToDecimal(divisor),
-            into,
-            null,
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.executeDivide(
+        into.decimal(),
+        CobolArithmetic.figurativeToDecimal(divisor),
+        into,
+        null,
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun divide(
         divisor: CobolField,
         into: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivideMany(divisor.decimal(), into, null, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.executeDivideMany(
+        divisor.decimal(), into, null, onSizeError, notOnSizeError,
+    )
 
     protected fun divide(
         divisor: Number,
         into: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivideMany(divisor.toCobolDecimal(), into, null, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.executeDivideMany(
+        divisor.toCobolDecimal(), into, null, onSizeError, notOnSizeError,
+    )
 
     protected fun divide(
         divisor: FigurativeConstant,
         into: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivideMany(figurativeToDecimal(divisor), into, null, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.executeDivideMany(
+        CobolArithmetic.figurativeToDecimal(divisor), into, null, onSizeError, notOnSizeError,
+    )
 
     protected fun divide(
         divisor: Any,
@@ -1019,17 +879,15 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivide(
-            asDecimal(into),
-            asDecimal(divisor),
-            giving,
-            remainder,
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.executeDivide(
+        CobolArithmetic.asDecimal(into),
+        CobolArithmetic.asDecimal(divisor),
+        giving,
+        remainder,
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun divide(
         divisor: Any,
@@ -1037,9 +895,13 @@ abstract class CobolProgram(
         giving: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivideMany(asDecimal(divisor), giving, asDecimal(into), onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.executeDivideMany(
+        CobolArithmetic.asDecimal(divisor),
+        giving,
+        CobolArithmetic.asDecimal(into),
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun divideBy(
         dividend: Any,
@@ -1049,17 +911,15 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivide(
-            asDecimal(dividend),
-            asDecimal(by),
-            giving,
-            remainder,
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
+    ) = CobolArithmetic.executeDivide(
+        CobolArithmetic.asDecimal(dividend),
+        CobolArithmetic.asDecimal(by),
+        giving,
+        remainder,
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun divideBy(
         dividend: Any,
@@ -1067,75 +927,13 @@ abstract class CobolProgram(
         giving: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-    ) {
-        executeDivideMany(asDecimal(by), giving, asDecimal(dividend), onSizeError, notOnSizeError)
-    }
-
-    private fun executeDivideMany(
-        divisor: BigDecimal,
-        targets: List<ArithTarget>,
-        fixedDividend: BigDecimal?,
-        onSizeError: (() -> Unit)?,
-        notOnSizeError: (() -> Unit)?,
-    ) {
-        if (divisor.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
-        assignMany(
-            targets,
-            { field ->
-                val dividend = fixedDividend ?: field.decimal()
-                dividend.divide(divisor, field.pic.fractionalDigits + 6, RoundingMode.DOWN)
-            },
-            onSizeError,
-            notOnSizeError,
-        )
-    }
-
-    private fun executeDivide(
-        dividend: BigDecimal,
-        divisor: BigDecimal,
-        giving: CobolField,
-        remainder: CobolField?,
-        rounded: Boolean,
-        onSizeError: (() -> Unit)?,
-        notOnSizeError: (() -> Unit)?,
-    ) {
-        if (divisor.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
-        val rawQuotient =
-            dividend.divide(divisor, giving.pic.fractionalDigits + 6, RoundingMode.DOWN)
-        var hadError = false
-        val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
-            { hadError = true }
-        } else {
-            null
-        }
-        val qErr = giving.assignDecimal(rawQuotient, rounded, trapError)
-        if (qErr) hadError = true
-        if (!hadError && remainder != null) {
-            val truncatedQuotient =
-                rawQuotient.setScale(giving.pic.fractionalDigits, RoundingMode.DOWN)
-            val rem = dividend.subtract(truncatedQuotient.multiply(divisor))
-            if (remainder.assignDecimal(rem, rounded = false, onSizeError = trapError)) {
-                hadError = true
-            }
-        }
-        if (hadError) {
-            onSizeError?.invoke()
-        } else {
-            notOnSizeError?.invoke()
-        }
-    }
+    ) = CobolArithmetic.executeDivideMany(
+        CobolArithmetic.asDecimal(by),
+        giving,
+        CobolArithmetic.asDecimal(dividend),
+        onSizeError,
+        notOnSizeError,
+    )
 
     protected fun compute(
         target: CobolField,
@@ -1143,9 +941,7 @@ abstract class CobolProgram(
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
         expression: () -> BigDecimal,
-    ) {
-        assignSingle(target, expression(), rounded, onSizeError, notOnSizeError)
-    }
+    ) = CobolArithmetic.assignSingle(target, expression(), rounded, onSizeError, notOnSizeError)
 
     protected fun compute(
         targets: List<ArithTarget>,
@@ -1154,7 +950,7 @@ abstract class CobolProgram(
         expression: () -> BigDecimal,
     ) {
         val value = expression()
-        assignMany(targets, { value }, onSizeError, notOnSizeError)
+        CobolArithmetic.assignMany(targets, { value }, onSizeError, notOnSizeError)
     }
 
     protected operator fun Number.plus(other: CobolField): BigDecimal =
@@ -1272,7 +1068,9 @@ abstract class CobolProgram(
         before: Any? = null,
         after: Any? = null,
     ) {
-        CobolStringOps.executeInspectTallying(target, counter, mode, pattern, before, after, encoding)
+        CobolStringOps.executeInspectTallying(
+            target, counter, mode, pattern, before, after, encoding,
+        )
     }
 
     protected fun inspectReplacing(
@@ -1297,69 +1095,38 @@ abstract class CobolProgram(
     }
 
     protected fun setIndex(index: CobolIndex, to: Any) {
-        index.value = asIndexInt(to)
+        index.value = CobolIndexOps.asIndexInt(to)
     }
 
     protected fun setIndex(field: CobolField, to: Any) {
-        field.assignDecimal(BigDecimal.valueOf(asIndexInt(to).toLong()))
+        field.assignDecimal(BigDecimal.valueOf(CobolIndexOps.asIndexInt(to).toLong()))
     }
 
-    protected fun setIndex(targets: List<Any>, to: Any) {
-        val v = asIndexInt(to)
-        for (t in targets) {
-            when (t) {
-                is CobolIndex -> t.value = v
-                is CobolField -> t.assignDecimal(BigDecimal.valueOf(v.toLong()))
-                else -> throw IllegalArgumentException("Unsupported SET target: $t")
-            }
-        }
-    }
+    protected fun setIndex(targets: List<Any>, to: Any) = CobolIndexOps.setTargets(targets, to)
 
     protected fun setIndexUp(index: CobolIndex, by: Any) {
-        index.value += asIndexInt(by)
+        index.value += CobolIndexOps.asIndexInt(by)
     }
 
     protected fun setIndexUp(field: CobolField, by: Any) {
-        field.assignDecimal(field.decimal().add(BigDecimal.valueOf(asIndexInt(by).toLong())))
+        val delta = CobolIndexOps.asIndexInt(by).toLong()
+        field.assignDecimal(field.decimal().add(BigDecimal.valueOf(delta)))
     }
 
-    protected fun setIndexUp(targets: List<Any>, by: Any) {
-        val delta = asIndexInt(by)
-        for (t in targets) {
-            when (t) {
-                is CobolIndex -> t.value += delta
-                is CobolField -> t.assignDecimal(t.decimal().add(BigDecimal.valueOf(delta.toLong())))
-                else -> throw IllegalArgumentException("Unsupported SET UP target: $t")
-            }
-        }
-    }
+    protected fun setIndexUp(targets: List<Any>, by: Any) =
+        CobolIndexOps.adjustTargets(targets, CobolIndexOps.asIndexInt(by), "SET UP")
 
     protected fun setIndexDown(index: CobolIndex, by: Any) {
-        index.value -= asIndexInt(by)
+        index.value -= CobolIndexOps.asIndexInt(by)
     }
 
     protected fun setIndexDown(field: CobolField, by: Any) {
-        field.assignDecimal(field.decimal().subtract(BigDecimal.valueOf(asIndexInt(by).toLong())))
+        val delta = CobolIndexOps.asIndexInt(by).toLong()
+        field.assignDecimal(field.decimal().subtract(BigDecimal.valueOf(delta)))
     }
 
-    protected fun setIndexDown(targets: List<Any>, by: Any) {
-        val delta = asIndexInt(by)
-        for (t in targets) {
-            when (t) {
-                is CobolIndex -> t.value -= delta
-                is CobolField -> t.assignDecimal(t.decimal().subtract(BigDecimal.valueOf(delta.toLong())))
-                else -> throw IllegalArgumentException("Unsupported SET DOWN target: $t")
-            }
-        }
-    }
-
-    private fun asIndexInt(value: Any): Int = when (value) {
-        is Int -> value
-        is BigDecimal -> value.toInt()
-        is CobolField -> value.intValue()
-        is CobolIndex -> value.value
-        else -> throw IllegalArgumentException("Expected index value, got $value")
-    }
+    protected fun setIndexDown(targets: List<Any>, by: Any) =
+        CobolIndexOps.adjustTargets(targets, -CobolIndexOps.asIndexInt(by), "SET DOWN")
 
     // --- Symmetric literal comparison helpers ---
 
@@ -1376,18 +1143,7 @@ abstract class CobolProgram(
         index: CobolIndex,
         atEnd: (() -> Unit)? = null,
         whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
-    ) {
-        while (index.value <= table.size) {
-            for ((cond, body) in whenBranches) {
-                if (cond()) {
-                    body()
-                    return
-                }
-            }
-            index.value++
-        }
-        atEnd?.invoke()
-    }
+    ) = CobolIndexOps.executeSearch(table, index, atEnd, whenBranches)
 
     // --- Output ---
 

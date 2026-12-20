@@ -179,7 +179,10 @@ class SymbolResolver(private val program: CobolProgramIr) {
         )
         is StatementIr.StringStmt -> stmt.copy(
             parts = stmt.parts.map { p ->
-                p.copy(value = resolveExpr(p.value), delimitedBy = p.delimitedBy?.let(::resolveExpr))
+                p.copy(
+                    value = resolveExpr(p.value),
+                    delimitedBy = p.delimitedBy?.let(::resolveExpr),
+                )
             },
             into = resolveRef(stmt.into),
             pointer = stmt.pointer?.let(::resolveRef),

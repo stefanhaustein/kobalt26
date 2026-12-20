@@ -227,11 +227,12 @@ object NistCorpusRunner {
                     }
                     RunResult(reportLog = report)
                 } catch (e: Throwable) {
-                    val cause = if (e is java.lang.reflect.InvocationTargetException && e.cause != null) {
-                        e.cause!!
-                    } else {
-                        e
-                    }
+                    val cause =
+                        if (e is java.lang.reflect.InvocationTargetException && e.cause != null) {
+                            e.cause!!
+                        } else {
+                            e
+                        }
                     RunResult(error = "${cause::class.simpleName}: ${summarizeError(cause)}")
                 }
             }
@@ -319,7 +320,10 @@ object NistCorpusRunner {
                 } else if (line.startsWith("*HEADER,")) {
                     flush()
                     val parts = line.trim().split(',')
-                    if (parts.size >= 3 && parts[1] == "COBOL" && parts[2].startsWith(modulePrefix)) {
+                    if (parts.size >= 3
+                        && parts[1] == "COBOL"
+                        && parts[2].startsWith(modulePrefix)
+                    ) {
                         currentName = parts[2]
                     }
                 } else if (currentName != null) {

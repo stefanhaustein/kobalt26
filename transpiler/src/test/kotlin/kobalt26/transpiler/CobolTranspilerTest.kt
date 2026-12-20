@@ -89,7 +89,9 @@ class CobolTranspilerTest {
         val calleeKt = CobolTranspiler.transpile(callee, "demo", copybookResolver = resolver)
         assertTrue(calleeKt.contains("val ACCT_RECORD by linkageGroup(::AcctRecord)"), calleeKt)
         assertTrue(
-            calleeKt.contains("override fun linkageParams(): List<CobolItem> = listOf(ACCT_RECORD, LS_OUT)"),
+            calleeKt.contains(
+                "override fun linkageParams(): List<CobolItem> = listOf(ACCT_RECORD, LS_OUT)"
+            ),
             calleeKt,
         )
         assertTrue(calleeKt.contains("goback()"), calleeKt)

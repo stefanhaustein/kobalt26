@@ -60,7 +60,11 @@ abstract class CobolItem : Comparable<CobolItem> {
         return buffer.copyOfRange(absoluteOffset, absoluteOffset + byteLength)
     }
 
-    fun writeRawBytes(source: ByteArray, srcOffset: Int = 0, srcLength: Int = source.size - srcOffset) {
+    fun writeRawBytes(
+        source: ByteArray,
+        srcOffset: Int = 0,
+        srcLength: Int = source.size - srcOffset,
+    ) {
         ensureBound()
         val copyLen = minOf(srcLength, byteLength)
         System.arraycopy(source, srcOffset, buffer, absoluteOffset, copyLen)

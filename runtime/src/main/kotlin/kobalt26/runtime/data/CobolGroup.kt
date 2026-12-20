@@ -334,7 +334,10 @@ open class CobolGroup : CobolItem() {
     }
 
     class ItemDelegateProvider<T : CobolItem>(private val item: T) {
-        operator fun provideDelegate(thisRef: Any?, property: KProperty<*>): ReadOnlyProperty<Any?, T> {
+        operator fun provideDelegate(
+            thisRef: Any?,
+            property: KProperty<*>,
+        ): ReadOnlyProperty<Any?, T> {
             item.cobolName = property.name
             return ReadOnlyProperty { _, _ -> item }
         }

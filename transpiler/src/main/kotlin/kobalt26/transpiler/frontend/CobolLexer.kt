@@ -32,7 +32,7 @@ object CobolLexer {
                     val openQuote = findUnclosedQuote(prev)
                     val trimmed = codeArea.trimStart()
                     if (openQuote != null && trimmed.startsWith(openQuote)) {
-                        // Pad previous code area to full 65 columns before appending continued string
+                        // Pad previous code area to 65 columns before appending continued string
                         while (prev.length % 65 != 0 && prev.length < 65) {
                             prev.append(' ')
                         }

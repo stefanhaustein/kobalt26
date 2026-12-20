@@ -64,13 +64,17 @@ internal object CobolStringOps {
             val remaining = into.byteLength - (pos - 1)
             if (bytes.size > remaining) {
                 if (remaining > 0) {
-                    System.arraycopy(bytes, 0, into.buffer, into.absoluteOffset + (pos - 1), remaining)
+                    System.arraycopy(
+                        bytes, 0, into.buffer, into.absoluteOffset + (pos - 1), remaining,
+                    )
                     pos += remaining
                 }
                 overflow = true
                 break
             } else {
-                System.arraycopy(bytes, 0, into.buffer, into.absoluteOffset + (pos - 1), bytes.size)
+                System.arraycopy(
+                    bytes, 0, into.buffer, into.absoluteOffset + (pos - 1), bytes.size,
+                )
                 pos += bytes.size
             }
         }

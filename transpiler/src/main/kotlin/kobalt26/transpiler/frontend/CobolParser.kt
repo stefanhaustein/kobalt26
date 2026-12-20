@@ -173,11 +173,8 @@ class CobolParser(
         val tok = scanner.current
         return tok.type == CobolTokenType.STRING
             || (tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit))
-            || (tok.type == CobolTokenType.WORD && isFigurativeWord(tok.text))
+            || (tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null)
     }
-
-    private fun isFigurativeWord(word: String): Boolean =
-        word in FIGURATIVE_NAMES || word == "QUOTE" || word == "QUOTES"
 
     private fun parseAlphabetAtom(): AlphabetAtomIr {
         val tok = scanner.current
@@ -190,13 +187,9 @@ class CobolParser(
                 scanner.consume()
                 AlphabetAtomIr.Ordinal(tok.text.toInt())
             }
-            tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
+            tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null -> {
                 scanner.consume()
-                AlphabetAtomIr.Figurative("QUOTES")
-            }
-            tok.type == CobolTokenType.WORD && tok.text in FIGURATIVE_NAMES -> {
-                scanner.consume()
-                AlphabetAtomIr.Figurative(normalizeFigurative(tok.text))
+                AlphabetAtomIr.Figurative(requireNotNull(parseFigurative(tok.text)))
             }
             else -> throw scanner.exception("Unsupported ALPHABET item '${tok.text}'")
         }

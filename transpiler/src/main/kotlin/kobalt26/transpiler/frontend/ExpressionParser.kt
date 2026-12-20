@@ -1,8 +1,12 @@
 package kobalt26.transpiler.frontend
 
+import kobalt26.transpiler.ir.BinaryOpIr
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.FigurativeIr
+import kobalt26.transpiler.ir.LiteralIr
 import kobalt26.transpiler.ir.RefModIr
+import kobalt26.transpiler.ir.UnaryOpIr
 import org.kobjects.parsek.expression.Operator
 import org.kobjects.parsek.expression.PrattParser
 import org.kobjects.parsek.tokenizer.Scanner
@@ -12,8 +16,19 @@ internal class ExpressionParser(
 ) {
     private val arithParser = PrattParser<Scanner<CobolTokenType>, Unit, ExprIr>(
         parsePrimary = { s, _ -> parsePrimaryExpr(s) },
-        buildUnary = { _, _, op, operand -> ExprIr.Unary(op, operand) },
-        buildBinary = { _, _, op, left, right -> ExprIr.Binary(op, left, right) },
+        buildUnary = { _, _, op, operand ->
+            ExprIr.Unary(if (op == "-") UnaryOpIr.MINUS else UnaryOpIr.PLUS, operand)
+        },
+        buildBinary = { _, _, op, left, right ->
+            val binOp = when (op) {
+                "+" -> BinaryOpIr.ADD
+                "-" -> BinaryOpIr.SUB
+                "*" -> BinaryOpIr.MUL
+                "/" -> BinaryOpIr.DIV
+                else -> error("Unexpected arithmetic operator '$op'")
+            }
+            ExprIr.Binary(binOp, left, right)
+        },
         Operator.Infix(1, "+", "-"),
         Operator.Infix(2, "*", "/"),
         Operator.Prefix(3, "+", "-"),
@@ -24,7 +39,7 @@ internal class ExpressionParser(
     private fun parseOrExpr(): ExprIr {
         var left = parseAndExpr()
         while (scanner.tryConsume("OR")) {
-            left = ExprIr.Binary("OR", left, parseAndExpr())
+            left = ExprIr.Binary(BinaryOpIr.OR, left, parseAndExpr())
         }
         return left
     }
@@ -32,14 +47,14 @@ internal class ExpressionParser(
     private fun parseAndExpr(): ExprIr {
         var left = parseNotExpr()
         while (scanner.tryConsume("AND")) {
-            left = ExprIr.Binary("AND", left, parseNotExpr())
+            left = ExprIr.Binary(BinaryOpIr.AND, left, parseNotExpr())
         }
         return left
     }
 
     private fun parseNotExpr(): ExprIr {
         if (scanner.tryConsume("NOT")) {
-            return ExprIr.Unary("NOT", parseNotExpr())
+            return ExprIr.Unary(UnaryOpIr.NOT, parseNotExpr())
         }
         return parseComparisonExpr()
     }
@@ -51,7 +66,7 @@ internal class ExpressionParser(
         return ExprIr.Binary(op, left, right)
     }
 
-    private fun tryParseRelationalOp(): String? {
+    private fun tryParseRelationalOp(): BinaryOpIr? {
         val hadIs = scanner.tryConsume("IS")
         val negated = if (scanner.isWord("NOT") && looksLikeRelationalAfterNot()) {
             scanner.consume("NOT")
@@ -60,24 +75,24 @@ internal class ExpressionParser(
             false
         }
         val baseOp = when {
-            scanner.tryConsume("=") -> "="
-            scanner.tryConsume("<>") -> "<>"
-            scanner.tryConsume("<=") -> "<="
-            scanner.tryConsume(">=") -> ">="
-            scanner.tryConsume("<") -> "<"
-            scanner.tryConsume(">") -> ">"
+            scanner.tryConsume("=") -> BinaryOpIr.EQ
+            scanner.tryConsume("<>") -> BinaryOpIr.NEQ
+            scanner.tryConsume("<=") -> BinaryOpIr.LE
+            scanner.tryConsume(">=") -> BinaryOpIr.GE
+            scanner.tryConsume("<") -> BinaryOpIr.LT
+            scanner.tryConsume(">") -> BinaryOpIr.GT
             scanner.tryConsume("EQUAL") -> {
                 scanner.tryConsume("TO")
-                "="
+                BinaryOpIr.EQ
             }
             scanner.tryConsume("GREATER") -> {
                 scanner.tryConsume("THAN")
                 if (scanner.tryConsume("OR")) {
                     scanner.consume("EQUAL")
                     scanner.tryConsume("TO")
-                    ">="
+                    BinaryOpIr.GE
                 } else {
-                    ">"
+                    BinaryOpIr.GT
                 }
             }
             scanner.tryConsume("LESS") -> {
@@ -85,9 +100,9 @@ internal class ExpressionParser(
                 if (scanner.tryConsume("OR")) {
                     scanner.consume("EQUAL")
                     scanner.tryConsume("TO")
-                    "<="
+                    BinaryOpIr.LE
                 } else {
-                    "<"
+                    BinaryOpIr.LT
                 }
             }
             else -> {
@@ -101,12 +116,12 @@ internal class ExpressionParser(
         }
         if (!negated) return baseOp
         return when (baseOp) {
-            "=" -> "<>"
-            "<>" -> "="
-            "<" -> ">="
-            "<=" -> ">"
-            ">" -> "<="
-            ">=" -> "<"
+            BinaryOpIr.EQ -> BinaryOpIr.NEQ
+            BinaryOpIr.NEQ -> BinaryOpIr.EQ
+            BinaryOpIr.LT -> BinaryOpIr.GE
+            BinaryOpIr.LE -> BinaryOpIr.GT
+            BinaryOpIr.GT -> BinaryOpIr.LE
+            BinaryOpIr.GE -> BinaryOpIr.LT
             else -> baseOp
         }
     }
@@ -130,43 +145,39 @@ internal class ExpressionParser(
         return when {
             tok.type == CobolTokenType.STRING -> {
                 scanner.consume()
-                ExprIr.StringLit(unquoteCobol(tok.text))
+                LiteralIr.StringLit(unquoteCobol(tok.text))
             }
             tok.type == CobolTokenType.NUMBER -> {
                 scanner.consume()
-                ExprIr.NumberLit(tok.text)
+                LiteralIr.NumberLit(tok.text)
             }
             tok.text == "+" || tok.text == "-" -> {
                 val sign = scanner.consume().text
                 val num = scanner.consume().text
-                ExprIr.NumberLit(sign + num)
+                LiteralIr.NumberLit(sign + num)
             }
             tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
                 scanner.consume()
                 when (val inner = parseAtomExpr()) {
-                    is ExprIr.StringLit -> ExprIr.AllLit(inner.text)
+                    is LiteralIr.StringLit -> LiteralIr.AllLit(inner.text)
                     else -> inner
                 }
             }
-            tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
+            tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null -> {
                 scanner.consume()
-                ExprIr.Figurative("QUOTES")
-            }
-            tok.type == CobolTokenType.WORD && tok.text in FIGURATIVE_NAMES -> {
-                scanner.consume()
-                ExprIr.Figurative(normalizeFigurative(tok.text))
+                LiteralIr.Figurative(requireNotNull(parseFigurative(tok.text)))
             }
             tok.type == CobolTokenType.WORD && tok.text == "TRUE" -> {
                 scanner.consume()
-                ExprIr.Figurative("TRUE")
+                ExprIr.BoolLit(true)
             }
             tok.type == CobolTokenType.WORD && tok.text == "FALSE" -> {
                 scanner.consume()
-                ExprIr.Figurative("FALSE")
+                ExprIr.BoolLit(false)
             }
             tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
                 scanner.consume()
-                ExprIr.NumberLit(tok.text)
+                LiteralIr.NumberLit(tok.text)
             }
             tok.type == CobolTokenType.WORD -> {
                 ExprIr.Ref(parseFieldRef())
@@ -229,7 +240,7 @@ internal class ExpressionParser(
             // Relative indexing in COBOL uses a spaced operator (`INDEX1 + 2`);
             // a sign glued to digits (`+3`) is the next space-separated subscript.
             if (nextTok.pos > opTok.pos + 1) {
-                val op = scanner.consume().text
+                val op = if (scanner.consume().text == "-") BinaryOpIr.SUB else BinaryOpIr.ADD
                 val rhs = parseAtomExpr()
                 return ExprIr.Binary(op, base, rhs)
             }
@@ -250,15 +261,11 @@ internal fun unquoteCobol(quoted: String): String {
     return inner.replace("$quote$quote", "$quote")
 }
 
-internal val FIGURATIVE_NAMES = setOf(
-    "SPACE", "SPACES", "ZERO", "ZEROS", "ZEROES",
-    "LOW-VALUE", "LOW-VALUES", "HIGH-VALUE", "HIGH-VALUES",
-)
-
-internal fun normalizeFigurative(name: String): String = when (name) {
-    "SPACE", "SPACES" -> "SPACES"
-    "ZERO", "ZEROS", "ZEROES" -> "ZEROS"
-    "LOW-VALUE", "LOW-VALUES" -> "LOW-VALUES"
-    "HIGH-VALUE", "HIGH-VALUES" -> "HIGH-VALUES"
-    else -> name
+internal fun parseFigurative(name: String): FigurativeIr? = when (name) {
+    "SPACE", "SPACES" -> FigurativeIr.SPACES
+    "ZERO", "ZEROS", "ZEROES" -> FigurativeIr.ZEROS
+    "QUOTE", "QUOTES" -> FigurativeIr.QUOTES
+    "LOW-VALUE", "LOW-VALUES" -> FigurativeIr.LOW_VALUES
+    "HIGH-VALUE", "HIGH-VALUES" -> FigurativeIr.HIGH_VALUES
+    else -> null
 }

@@ -222,10 +222,10 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     private fun integerLitAsString(expr: ExprIr): ExprIr {
-        val raw = (expr as? ExprIr.NumberLit)?.text ?: return expr
+        val raw = (expr as? LiteralIr.NumberLit)?.text ?: return expr
         val unsigned = if (raw.startsWith("+") || raw.startsWith("-")) raw.substring(1) else raw
         return if (unsigned.isNotEmpty() && unsigned.all(Char::isDigit)) {
-            ExprIr.StringLit(unsigned)
+            LiteralIr.StringLit(unsigned)
         } else {
             expr
         }
@@ -233,12 +233,12 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
     private fun resolveExpr(expr: ExprIr): ExprIr = when (expr) {
         is ExprIr.Ref -> ExprIr.Ref(resolveRef(expr.ref))
-        is ExprIr.StringLit, is ExprIr.AllLit, is ExprIr.NumberLit, is ExprIr.Figurative -> expr
+        is ExprIr.BoolLit, is LiteralIr -> expr
         is ExprIr.Unary -> expr.copy(operand = resolveExpr(expr.operand))
         is ExprIr.Binary -> {
             val left = resolveExpr(expr.left)
             val right = resolveExpr(expr.right)
-            if (expr.op in COMPARISON_OPS) {
+            if (expr.op.isComparison) {
                 val adjLeft = if (isNonNumericRef(right)) integerLitAsString(left) else left
                 val adjRight = if (isNonNumericRef(left)) integerLitAsString(right) else right
                 expr.copy(left = adjLeft, right = adjRight)
@@ -248,15 +248,11 @@ class SymbolResolver(private val program: CobolProgramIr) {
         }
     }
 
-    companion object {
-        private val COMPARISON_OPS = setOf("=", "<>", "<", ">", "<=", ">=")
-    }
-
     private fun resolveStatement(stmt: StatementIr): StatementIr = when (stmt) {
         is StatementIr.Move -> {
             val resolvedSrc = resolveExpr(stmt.source)
             val resolvedTargets = stmt.targets.map(::resolveRef)
-            val preserveRaw = (resolvedSrc as? ExprIr.NumberLit)?.text?.let { raw ->
+            val preserveRaw = (resolvedSrc as? LiteralIr.NumberLit)?.text?.let { raw ->
                 raw.isNotEmpty() && raw.all(Char::isDigit)
             } == true
             val rawTargets = if (preserveRaw) {
@@ -373,7 +369,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
                 && outerOccursDepths.isNotEmpty()
             ) {
                 baseTable.copy(
-                    subscripts = List(outerOccursDepths.size) { ExprIr.NumberLit("1") },
+                    subscripts = List(outerOccursDepths.size) { LiteralIr.NumberLit("1") },
                     occursDepths = outerOccursDepths,
                 )
             } else {

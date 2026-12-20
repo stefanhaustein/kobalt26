@@ -2,13 +2,18 @@ package kobalt26.transpiler.emit
 
 import kobalt26.transpiler.ir.ArithTargetIr
 import kobalt26.transpiler.ir.ArithVerbIr
+import kobalt26.transpiler.ir.BinaryOpIr
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.FigurativeIr
 import kobalt26.transpiler.ir.HandlerPairIr
+import kobalt26.transpiler.ir.LiteralIr
 import kobalt26.transpiler.ir.OpenModeIr
 import kobalt26.transpiler.ir.ParagraphIr
 import kobalt26.transpiler.ir.PerformControlIr
+import kobalt26.transpiler.ir.SetIndexModeIr
 import kobalt26.transpiler.ir.StatementIr
+import kobalt26.transpiler.ir.UnaryOpIr
 import kobalt26.transpiler.ir.VaryingIr
 
 internal class StatementEmitter(
@@ -34,7 +39,7 @@ internal class StatementEmitter(
         when (stmt) {
             is StatementIr.Move -> {
                 val src = renderExpr(stmt.source)
-                val rawLit = (stmt.source as? ExprIr.NumberLit)?.text
+                val rawLit = (stmt.source as? LiteralIr.NumberLit)?.text
                 stmt.targets.forEachIndexed { idx, target ->
                     val srcArg = if (idx in stmt.rawLiteralTargets && rawLit != null) {
                         "\"$rawLit\""
@@ -71,9 +76,9 @@ internal class StatementEmitter(
                     "listOf(${stmt.indices.joinToString(", ") { renderFieldRef(it) }})"
                 }
                 when (stmt.mode) {
-                    "TO" -> out.line("setIndex($targetArg, to = $v)")
-                    "UP" -> out.line("setIndexUp($targetArg, by = $v)")
-                    "DOWN" -> out.line("setIndexDown($targetArg, by = $v)")
+                    SetIndexModeIr.TO -> out.line("setIndex($targetArg, to = $v)")
+                    SetIndexModeIr.UP -> out.line("setIndexUp($targetArg, by = $v)")
+                    SetIndexModeIr.DOWN -> out.line("setIndexDown($targetArg, by = $v)")
                 }
             }
             is StatementIr.StringStmt -> emitString(stmt)
@@ -396,7 +401,7 @@ internal class StatementEmitter(
     }
 
     private fun emitEvaluate(stmt: StatementIr.Evaluate) {
-        val isEvalTrue = stmt.subject is ExprIr.Figurative && stmt.subject.name == "TRUE"
+        val isEvalTrue = stmt.subject == ExprIr.BoolLit(true)
         out.block("when {") {
             for (branch in stmt.branches) {
                 val cond = if (isEvalTrue) {
@@ -591,28 +596,27 @@ internal class StatementEmitter(
         }
     }
 
-    fun renderFigurative(name: String): String = when (name) {
-        "SPACES" -> {
+    fun renderFigurative(kind: FigurativeIr): String = when (kind) {
+        FigurativeIr.SPACES -> {
             useImport("kobalt26.runtime.data.SPACES")
             "SPACES"
         }
-        "ZEROS" -> {
+        FigurativeIr.ZEROS -> {
             useImport("kobalt26.runtime.data.ZEROS")
             "ZEROS"
         }
-        "QUOTES" -> {
+        FigurativeIr.QUOTES -> {
             useImport("kobalt26.runtime.data.QUOTES")
             "QUOTES"
         }
-        "LOW-VALUES" -> {
+        FigurativeIr.LOW_VALUES -> {
             useImport("kobalt26.runtime.data.LOW_VALUES")
             "LOW_VALUES"
         }
-        "HIGH-VALUES" -> {
+        FigurativeIr.HIGH_VALUES -> {
             useImport("kobalt26.runtime.data.HIGH_VALUES")
             "HIGH_VALUES"
         }
-        else -> error("Unsupported figurative constant '$name'")
     }
 
     fun renderAllLiteral(text: String): String {
@@ -620,40 +624,48 @@ internal class StatementEmitter(
         return "allOf(\"${escapeKotlinString(text)}\")"
     }
 
+    fun renderLiteral(lit: LiteralIr): String = when (lit) {
+        is LiteralIr.StringLit -> "\"${escapeKotlinString(lit.text)}\""
+        is LiteralIr.AllLit -> renderAllLiteral(lit.text)
+        is LiteralIr.NumberLit -> renderNumberLiteral(lit.text)
+        is LiteralIr.Figurative -> renderFigurative(lit.kind)
+    }
+
     fun renderExpr(expr: ExprIr): String = when (expr) {
         is ExprIr.Ref -> renderFieldRef(expr.ref)
-        is ExprIr.StringLit -> "\"${escapeKotlinString(expr.text)}\""
-        is ExprIr.AllLit -> renderAllLiteral(expr.text)
-        is ExprIr.NumberLit -> renderNumberLiteral(expr.text)
-        is ExprIr.Figurative -> when (expr.name) {
-            "TRUE" -> "true"
-            "FALSE" -> "false"
-            else -> renderFigurative(expr.name)
-        }
+        is LiteralIr -> renderLiteral(expr)
+        is ExprIr.BoolLit -> expr.value.toString()
         is ExprIr.Unary -> when (expr.op) {
-            "NOT" -> {
+            UnaryOpIr.NOT -> {
                 val inner = renderExpr(expr.operand)
                 if (expr.operand is ExprIr.Ref) "!$inner" else "!($inner)"
             }
-            "-", "+" -> {
+            UnaryOpIr.PLUS, UnaryOpIr.MINUS -> {
+                val sym = if (expr.op == UnaryOpIr.MINUS) "-" else "+"
                 val opd = expr.operand
-                if (opd is ExprIr.NumberLit
+                if (opd is LiteralIr.NumberLit
                     && !opd.text.startsWith('+')
                     && !opd.text.startsWith('-')
                 ) {
-                    renderNumberLiteral(expr.op + opd.text)
+                    renderNumberLiteral(sym + opd.text)
                 } else {
-                    "${expr.op}(${renderExpr(opd)})"
+                    "$sym(${renderExpr(opd)})"
                 }
             }
-            else -> error("Unsupported unary operator '${expr.op}'")
         }
         is ExprIr.Binary -> when (expr.op) {
-            "=" -> "${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
-            "<>" -> "!${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
-            "AND" -> "(${renderExpr(expr.left)} && ${renderExpr(expr.right)})"
-            "OR" -> "(${renderExpr(expr.left)} || ${renderExpr(expr.right)})"
-            else -> "${renderExpr(expr.left)} ${expr.op} ${renderExpr(expr.right)}"
+            BinaryOpIr.EQ -> "${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
+            BinaryOpIr.NEQ -> "!${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
+            BinaryOpIr.AND -> "(${renderExpr(expr.left)} && ${renderExpr(expr.right)})"
+            BinaryOpIr.OR -> "(${renderExpr(expr.left)} || ${renderExpr(expr.right)})"
+            BinaryOpIr.ADD -> "${renderExpr(expr.left)} + ${renderExpr(expr.right)}"
+            BinaryOpIr.SUB -> "${renderExpr(expr.left)} - ${renderExpr(expr.right)}"
+            BinaryOpIr.MUL -> "${renderExpr(expr.left)} * ${renderExpr(expr.right)}"
+            BinaryOpIr.DIV -> "${renderExpr(expr.left)} / ${renderExpr(expr.right)}"
+            BinaryOpIr.LT -> "${renderExpr(expr.left)} < ${renderExpr(expr.right)}"
+            BinaryOpIr.LE -> "${renderExpr(expr.left)} <= ${renderExpr(expr.right)}"
+            BinaryOpIr.GT -> "${renderExpr(expr.left)} > ${renderExpr(expr.right)}"
+            BinaryOpIr.GE -> "${renderExpr(expr.left)} >= ${renderExpr(expr.right)}"
         }
     }
 

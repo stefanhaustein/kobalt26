@@ -6,6 +6,7 @@ import kobalt26.transpiler.ir.CobolProgramIr
 import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.FileOrgIr
+import kobalt26.transpiler.ir.LiteralIr
 import kobalt26.transpiler.ir.ParagraphIr
 import kobalt26.transpiler.ir.SignModeIr
 import kobalt26.transpiler.ir.UsageIr
@@ -278,7 +279,7 @@ class KotlinEmitter(
         mutableConditions: Set<List<String>>,
         depth: Int,
     ): String {
-        if (item.copybookClass != null) return item.copybookClass
+        if (item.copybookRoot != null) return IdentifierMapper.toClassName(item.copybookRoot)
         useImport("kobalt26.runtime.data.CobolGroup")
         val hoist = depth >= 2
         val className = if (hoist) {
@@ -346,19 +347,19 @@ class KotlinEmitter(
         out.line("$kw $condName by cond88($parentProp, $renderedEntries)")
     }
 
-    private fun renderConditionRange(from: ValueSpecIr, to: ValueSpecIr): String {
-        if (from is ValueSpecIr.NumberLiteral && to is ValueSpecIr.NumberLiteral) {
+    private fun renderConditionRange(from: LiteralIr, to: LiteralIr): String {
+        if (from is LiteralIr.NumberLit && to is LiteralIr.NumberLit) {
             val f = stmtEmitter.renderNumberLiteral(from.text)
             val t = stmtEmitter.renderNumberLiteral(to.text)
             if (f.startsWith("BigDecimal(") == t.startsWith("BigDecimal(")) {
                 return "$f..$t"
             }
         }
-        if (from is ValueSpecIr.StringLiteral && to is ValueSpecIr.StringLiteral) {
-            return "${renderValue(from)}..${renderValue(to)}"
+        if (from is LiteralIr.StringLit && to is LiteralIr.StringLit) {
+            return "${stmtEmitter.renderLiteral(from)}..${stmtEmitter.renderLiteral(to)}"
         }
         useImport("kobalt26.runtime.data.thru")
-        return "thru(${renderValue(from)}, ${renderValue(to)})"
+        return "thru(${stmtEmitter.renderLiteral(from)}, ${stmtEmitter.renderLiteral(to)})"
     }
 
     private fun buildPicArgs(
@@ -402,10 +403,7 @@ class KotlinEmitter(
     }
 
     private fun renderValue(value: ValueSpecIr): String = when (value) {
-        is ValueSpecIr.StringLiteral -> "\"${escapeKotlinString(value.text)}\""
-        is ValueSpecIr.AllLiteral -> stmtEmitter.renderAllLiteral(value.text)
-        is ValueSpecIr.NumberLiteral -> stmtEmitter.renderNumberLiteral(value.text)
-        is ValueSpecIr.Figurative -> stmtEmitter.renderFigurative(value.name)
+        is LiteralIr -> stmtEmitter.renderLiteral(value)
         is ValueSpecIr.ConditionValues -> error("Unexpected nested ConditionValues")
     }
 
@@ -430,6 +428,6 @@ class KotlinEmitter(
     private fun renderAlphabetAtom(atom: AlphabetAtomIr): String = when (atom) {
         is AlphabetAtomIr.Literal -> "\"${escapeKotlinString(atom.text)}\""
         is AlphabetAtomIr.Ordinal -> atom.value.toString()
-        is AlphabetAtomIr.Figurative -> stmtEmitter.renderFigurative(atom.name)
+        is AlphabetAtomIr.Figurative -> stmtEmitter.renderFigurative(atom.kind)
     }
 }

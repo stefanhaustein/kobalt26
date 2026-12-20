@@ -3,6 +3,7 @@ package kobalt26.transpiler
 import kobalt26.transpiler.emit.IdentifierMapper
 import kobalt26.transpiler.emit.KotlinEmitter
 import kobalt26.transpiler.frontend.CobolParser
+import kobalt26.transpiler.ir.singleCopybookRootOrNull
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -13,13 +14,28 @@ object CobolTranspiler {
         className: String? = null,
         fixedFormat: Boolean = true,
         copybookResolver: (String) -> String? = { null },
-    ): String {
+    ): String = transpileProgram(
+        cobolSource, packageName, className, fixedFormat, copybookResolver,
+    ).second
+
+    private fun transpileProgram(
+        cobolSource: String,
+        packageName: String,
+        className: String? = null,
+        fixedFormat: Boolean = true,
+        copybookResolver: (String) -> String? = { null },
+    ): Pair<String, String> {
         val ir = CobolParser.parse(
             cobolSource,
             fixedFormat = fixedFormat,
             copybookResolver = copybookResolver,
         )
-        return KotlinEmitter(packageName = packageName, classNameOverride = className).emit(ir)
+        val resolvedClassName = className ?: IdentifierMapper.toClassName(ir.programId)
+        val code = KotlinEmitter(
+            packageName = packageName,
+            classNameOverride = resolvedClassName,
+        ).emit(ir)
+        return resolvedClassName to code
     }
 
     fun transpileCopybook(
@@ -33,14 +49,11 @@ object CobolTranspiler {
             fixedFormat = fixedFormat,
             copybookResolver = copybookResolver,
         )
-        if (items.size == 1 && items[0].level == 1 && items[0].isGroup) {
-            val root = items[0]
-            val className = IdentifierMapper.toClassName(root.name)
-            val code = KotlinEmitter(packageName = packageName, classNameOverride = className)
-                .emitCopybook(root)
-            return className to code
-        }
-        return null
+        val root = items.singleCopybookRootOrNull() ?: return null
+        val className = IdentifierMapper.toClassName(root.name)
+        val code = KotlinEmitter(packageName = packageName, classNameOverride = className)
+            .emitCopybook(root)
+        return className to code
     }
 
     fun directoryCopybookResolver(dir: Path): (String) -> String? = { name ->
@@ -88,9 +101,8 @@ object CobolTranspiler {
                 .sorted()
                 .forEach { cobFile ->
                     val source = Files.readString(cobFile)
-                    val ir = CobolParser.parse(source, copybookResolver = resolver)
-                    val className = IdentifierMapper.toClassName(ir.programId)
-                    val kotlinCode = KotlinEmitter(packageName, className).emit(ir)
+                    val (className, kotlinCode) =
+                        transpileProgram(source, packageName, copybookResolver = resolver)
                     Files.writeString(packageDir.resolve("$className.kt"), kotlinCode)
                 }
         }

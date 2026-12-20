@@ -3,6 +3,7 @@ package kobalt26.transpiler.frontend
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
 import kobalt26.transpiler.ir.InspectConvertIr
+import kobalt26.transpiler.ir.InspectModeIr
 import kobalt26.transpiler.ir.InspectReplaceIr
 import kobalt26.transpiler.ir.InspectTallyIr
 import kobalt26.transpiler.ir.StatementIr
@@ -108,18 +109,21 @@ internal class StringAndTableParser(
             while (!proc.isAtOperandEnd("REPLACING", "CONVERTING")) {
                 val counter = expr.parseFieldRef()
                 scanner.consume("FOR")
-                while (!proc.isAtOperandEnd("REPLACING", "CONVERTING") && isInspectModeWord()) {
-                    val mode = scanner.consume(CobolTokenType.WORD).text
-                    val pattern = if (mode == "CHARACTERS") null else expr.parseAtomExpr()
+                while (!proc.isAtOperandEnd("REPLACING", "CONVERTING")
+                    && peekInspectMode() != null
+                ) {
+                    val mode = parseInspectMode()
+                    val pattern =
+                        if (mode == InspectModeIr.CHARACTERS) null else expr.parseAtomExpr()
                     val (before, after) = parseBeforeAfter()
                     tallying.add(InspectTallyIr(counter, mode, pattern, before, after))
                 }
             }
         }
         if (scanner.tryConsume("REPLACING")) {
-            while (!proc.isAtOperandEnd() && isInspectModeWord()) {
-                val mode = scanner.consume(CobolTokenType.WORD).text
-                val pattern = if (mode == "CHARACTERS") null else expr.parseAtomExpr()
+            while (!proc.isAtOperandEnd() && peekInspectMode() != null) {
+                val mode = parseInspectMode()
+                val pattern = if (mode == InspectModeIr.CHARACTERS) null else expr.parseAtomExpr()
                 scanner.consume("BY")
                 val by = expr.parseAtomExpr()
                 val (before, after) = parseBeforeAfter()
@@ -162,7 +166,20 @@ internal class StringAndTableParser(
         )
     }
 
-    private fun isInspectModeWord(): Boolean =
-        scanner.isWord("CHARACTERS") || scanner.isWord("ALL")
-            || scanner.isWord("LEADING") || scanner.isWord("FIRST")
+    private fun peekInspectMode(): InspectModeIr? {
+        if (scanner.current.type != CobolTokenType.WORD) return null
+        return when (scanner.current.text) {
+            "CHARACTERS" -> InspectModeIr.CHARACTERS
+            "ALL" -> InspectModeIr.ALL
+            "LEADING" -> InspectModeIr.LEADING
+            "FIRST" -> InspectModeIr.FIRST
+            else -> null
+        }
+    }
+
+    private fun parseInspectMode(): InspectModeIr {
+        val mode = requireNotNull(peekInspectMode())
+        scanner.consume()
+        return mode
+    }
 }

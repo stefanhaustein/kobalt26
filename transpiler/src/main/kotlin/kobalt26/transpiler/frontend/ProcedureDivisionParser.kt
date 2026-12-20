@@ -6,6 +6,7 @@ import kobalt26.transpiler.ir.HandlerPairIr
 import kobalt26.transpiler.ir.ParagraphIr
 import kobalt26.transpiler.ir.PerformControlIr
 import kobalt26.transpiler.ir.SentenceScope
+import kobalt26.transpiler.ir.SetIndexModeIr
 import kobalt26.transpiler.ir.StatementIr
 import kobalt26.transpiler.ir.VaryingIr
 import kobalt26.transpiler.ir.WhenBranchIr
@@ -243,16 +244,16 @@ internal class ProcedureDivisionParser(
                 if (scanner.tryConsume("TRUE")) {
                     StatementIr.SetTrue(targets)
                 } else {
-                    StatementIr.SetIndex(targets, "TO", expr.parseAtomExpr())
+                    StatementIr.SetIndex(targets, SetIndexModeIr.TO, expr.parseAtomExpr())
                 }
             }
             scanner.tryConsume("UP") -> {
                 scanner.consume("BY")
-                StatementIr.SetIndex(targets, "UP", expr.parseAtomExpr())
+                StatementIr.SetIndex(targets, SetIndexModeIr.UP, expr.parseAtomExpr())
             }
             scanner.tryConsume("DOWN") -> {
                 scanner.consume("BY")
-                StatementIr.SetIndex(targets, "DOWN", expr.parseAtomExpr())
+                StatementIr.SetIndex(targets, SetIndexModeIr.DOWN, expr.parseAtomExpr())
             }
             else -> throw scanner.exception("Expected TO, UP BY, or DOWN BY in SET")
         }

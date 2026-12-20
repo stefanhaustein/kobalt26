@@ -25,6 +25,48 @@ enum class OpenModeIr {
     EXTEND,
 }
 
+enum class FigurativeIr {
+    SPACES,
+    ZEROS,
+    QUOTES,
+    LOW_VALUES,
+    HIGH_VALUES,
+}
+
+enum class UnaryOpIr {
+    NOT,
+    PLUS,
+    MINUS,
+}
+
+enum class BinaryOpIr(val isComparison: Boolean = false) {
+    ADD,
+    SUB,
+    MUL,
+    DIV,
+    EQ(isComparison = true),
+    NEQ(isComparison = true),
+    LT(isComparison = true),
+    LE(isComparison = true),
+    GT(isComparison = true),
+    GE(isComparison = true),
+    AND,
+    OR,
+}
+
+enum class SetIndexModeIr {
+    TO,
+    UP,
+    DOWN,
+}
+
+enum class InspectModeIr {
+    CHARACTERS,
+    ALL,
+    LEADING,
+    FIRST,
+}
+
 data class FileSelectIr(
     val fileName: String,
     val assignTo: String,
@@ -38,16 +80,12 @@ data class FileDescIr(
 )
 
 sealed interface ValueSpecIr {
-    data class StringLiteral(val text: String) : ValueSpecIr
-    data class AllLiteral(val text: String) : ValueSpecIr
-    data class NumberLiteral(val text: String) : ValueSpecIr
-    data class Figurative(val name: String) : ValueSpecIr
     data class ConditionValues(val entries: List<ConditionEntryIr>) : ValueSpecIr
 }
 
 sealed interface ConditionEntryIr {
-    data class Single(val value: ValueSpecIr) : ConditionEntryIr
-    data class Range(val from: ValueSpecIr, val to: ValueSpecIr) : ConditionEntryIr
+    data class Single(val value: LiteralIr) : ConditionEntryIr
+    data class Range(val from: LiteralIr, val to: LiteralIr) : ConditionEntryIr
 }
 
 data class DataItemIr(
@@ -64,7 +102,7 @@ data class DataItemIr(
     val occurs: Int? = null,
     val indexedBy: List<String> = emptyList(),
     val children: List<DataItemIr> = emptyList(),
-    val copybookClass: String? = null,
+    val copybookRoot: String? = null,
     val isAnonymous: Boolean = false,
     val emitName: String? = null,
 ) {
@@ -74,6 +112,9 @@ data class DataItemIr(
     val isIndex: Boolean get() = usage == UsageIr.INDEX && children.isEmpty()
     val isGroup: Boolean get() = pic == null && !isCondition && !isIndex
 }
+
+fun List<DataItemIr>.singleCopybookRootOrNull(): DataItemIr? =
+    singleOrNull()?.takeIf { it.level == 1 && it.isGroup }
 
 data class RefModIr(
     val start: ExprIr,
@@ -106,14 +147,14 @@ data class UnstringDelimIr(
 
 data class InspectTallyIr(
     val counter: FieldRefIr,
-    val mode: String,
+    val mode: InspectModeIr,
     val pattern: ExprIr? = null,
     val before: ExprIr? = null,
     val after: ExprIr? = null,
 )
 
 data class InspectReplaceIr(
-    val mode: String,
+    val mode: InspectModeIr,
     val pattern: ExprIr? = null,
     val by: ExprIr,
     val before: ExprIr? = null,
@@ -129,12 +170,16 @@ data class InspectConvertIr(
 
 sealed interface ExprIr {
     data class Ref(val ref: FieldRefIr) : ExprIr
-    data class StringLit(val text: String) : ExprIr
-    data class AllLit(val text: String) : ExprIr
-    data class NumberLit(val text: String) : ExprIr
-    data class Figurative(val name: String) : ExprIr
-    data class Unary(val op: String, val operand: ExprIr) : ExprIr
-    data class Binary(val op: String, val left: ExprIr, val right: ExprIr) : ExprIr
+    data class BoolLit(val value: Boolean) : ExprIr
+    data class Unary(val op: UnaryOpIr, val operand: ExprIr) : ExprIr
+    data class Binary(val op: BinaryOpIr, val left: ExprIr, val right: ExprIr) : ExprIr
+}
+
+sealed interface LiteralIr : ExprIr, ValueSpecIr {
+    data class StringLit(val text: String) : LiteralIr
+    data class AllLit(val text: String) : LiteralIr
+    data class NumberLit(val text: String) : LiteralIr
+    data class Figurative(val kind: FigurativeIr) : LiteralIr
 }
 
 data class VaryingIr(
@@ -226,7 +271,7 @@ sealed interface StatementIr {
     data class SetTrue(val targets: List<FieldRefIr>) : StatementIr
     data class SetIndex(
         val indices: List<FieldRefIr>,
-        val mode: String,
+        val mode: SetIndexModeIr,
         val value: ExprIr,
     ) : StatementIr
     data class StringStmt(
@@ -326,7 +371,7 @@ data class ParagraphIr(
 sealed interface AlphabetAtomIr {
     data class Literal(val text: String) : AlphabetAtomIr
     data class Ordinal(val value: Int) : AlphabetAtomIr
-    data class Figurative(val name: String) : AlphabetAtomIr
+    data class Figurative(val kind: FigurativeIr) : AlphabetAtomIr
 }
 
 sealed interface AlphabetEntryIr {

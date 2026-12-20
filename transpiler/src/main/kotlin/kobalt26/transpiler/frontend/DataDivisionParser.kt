@@ -1,12 +1,13 @@
 package kobalt26.transpiler.frontend
 
-import kobalt26.transpiler.emit.IdentifierMapper
 import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.FileDescIr
+import kobalt26.transpiler.ir.LiteralIr
 import kobalt26.transpiler.ir.SignModeIr
 import kobalt26.transpiler.ir.UsageIr
 import kobalt26.transpiler.ir.ValueSpecIr
+import kobalt26.transpiler.ir.singleCopybookRootOrNull
 import org.kobjects.parsek.tokenizer.Scanner
 
 internal class DataDivisionParser(
@@ -14,6 +15,11 @@ internal class DataDivisionParser(
     private val copybookResolver: (String) -> String?,
     private val fixedFormat: Boolean,
 ) {
+    private enum class DataSection {
+        FILE,
+        WS,
+        LINKAGE,
+    }
     fun parseDataDivision(): Triple<List<FileDescIr>, List<DataItemIr>, List<DataItemIr>> {
         scanner.consume("DATA")
         scanner.consume("DIVISION")
@@ -23,7 +29,7 @@ internal class DataDivisionParser(
         val workingStorageFlat = mutableListOf<DataItemIr>()
         val linkageFlat = mutableListOf<DataItemIr>()
 
-        var section = "WS"
+        var section = DataSection.WS
         var currentFdName: String? = null
         var currentFdFlat = mutableListOf<DataItemIr>()
 
@@ -47,7 +53,7 @@ internal class DataDivisionParser(
                 scanner.consume("FILE")
                 scanner.consume("SECTION")
                 scanner.consume(".")
-                section = "FILE"
+                section = DataSection.FILE
                 continue
             }
             if (scanner.isWord("WORKING-STORAGE")) {
@@ -55,7 +61,7 @@ internal class DataDivisionParser(
                 scanner.consume("WORKING-STORAGE")
                 scanner.consume("SECTION")
                 scanner.consume(".")
-                section = "WS"
+                section = DataSection.WS
                 continue
             }
             if (scanner.isWord("LINKAGE")) {
@@ -63,10 +69,10 @@ internal class DataDivisionParser(
                 scanner.consume("LINKAGE")
                 scanner.consume("SECTION")
                 scanner.consume(".")
-                section = "LINKAGE"
+                section = DataSection.LINKAGE
                 continue
             }
-            if (section == "FILE" && scanner.isWord("FD")) {
+            if (section == DataSection.FILE && scanner.isWord("FD")) {
                 flushFd()
                 scanner.consume("FD")
                 currentFdName = scanner.consume(CobolTokenType.WORD).text
@@ -77,9 +83,9 @@ internal class DataDivisionParser(
                 continue
             }
             val target = when (section) {
-                "FILE" -> currentFdFlat
-                "LINKAGE" -> linkageFlat
-                else -> workingStorageFlat
+                DataSection.FILE -> currentFdFlat
+                DataSection.LINKAGE -> linkageFlat
+                DataSection.WS -> workingStorageFlat
             }
             if (scanner.tryConsume("COPY")) {
                 target.addAll(parseCopyStatement())
@@ -123,9 +129,9 @@ internal class DataDivisionParser(
             fixedFormat = fixedFormat,
         )
         val parsed = copyParser.parseCopybook()
-        return if (parsed.size == 1 && parsed[0].level == 1 && parsed[0].isGroup) {
-            val root = parsed[0]
-            listOf(root.copy(copybookClass = IdentifierMapper.toClassName(root.name)))
+        val root = parsed.singleCopybookRootOrNull()
+        return if (root != null) {
+            listOf(root.copy(copybookRoot = root.name))
         } else {
             flattenHierarchy(parsed)
         }
@@ -303,40 +309,36 @@ internal class DataDivisionParser(
         return sb.toString()
     }
 
-    private fun parseSingleValue(): ValueSpecIr {
+    private fun parseSingleValue(): LiteralIr {
         val tok = scanner.current
         return when {
             tok.type == CobolTokenType.STRING -> {
                 scanner.consume()
-                ValueSpecIr.StringLiteral(unquoteCobol(tok.text))
+                LiteralIr.StringLit(unquoteCobol(tok.text))
             }
             tok.type == CobolTokenType.NUMBER -> {
                 scanner.consume()
-                ValueSpecIr.NumberLiteral(tok.text)
+                LiteralIr.NumberLit(tok.text)
             }
             tok.text == "+" || tok.text == "-" -> {
                 val sign = scanner.consume().text
                 val num = scanner.consume().text
-                ValueSpecIr.NumberLiteral(sign + num)
+                LiteralIr.NumberLit(sign + num)
             }
             tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
                 scanner.consume()
                 when (val inner = parseSingleValue()) {
-                    is ValueSpecIr.StringLiteral -> ValueSpecIr.AllLiteral(inner.text)
+                    is LiteralIr.StringLit -> LiteralIr.AllLit(inner.text)
                     else -> inner
                 }
             }
-            tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
+            tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null -> {
                 scanner.consume()
-                ValueSpecIr.Figurative("QUOTES")
-            }
-            tok.type == CobolTokenType.WORD && tok.text in FIGURATIVE_NAMES -> {
-                scanner.consume()
-                ValueSpecIr.Figurative(normalizeFigurative(tok.text))
+                LiteralIr.Figurative(requireNotNull(parseFigurative(tok.text)))
             }
             tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
                 scanner.consume()
-                ValueSpecIr.NumberLiteral(tok.text)
+                LiteralIr.NumberLit(tok.text)
             }
             else -> throw scanner.exception("Unsupported VALUE literal '${tok.text}'")
         }
@@ -397,7 +399,7 @@ internal class DataDivisionParser(
 
         for (item in flat) {
             // Preserve pre-built copybook 01-level groups intact
-            if (item.copybookClass != null) {
+            if (item.copybookRoot != null) {
                 stack.clear()
                 roots.add(Node(item))
                 lastNon88 = null

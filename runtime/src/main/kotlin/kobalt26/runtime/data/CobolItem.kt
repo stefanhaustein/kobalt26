@@ -126,10 +126,12 @@ abstract class CobolItem : Comparable<CobolItem> {
         fillAll(all)
     }
 
-    open fun displayString(): String {
+    fun rawText(): String {
         ensureBound()
         return encoding.decode(buffer, absoluteOffset, byteLength)
     }
+
+    open fun displayString(): String = rawText()
 
     override operator fun compareTo(other: CobolItem): Int {
         ensureBound()
@@ -167,13 +169,8 @@ abstract class CobolItem : Comparable<CobolItem> {
         return encoding.compareBytes(buffer, absoluteOffset, byteLength, expected, 0, expected.size)
     }
 
-    protected fun figurativeFillByte(constant: FigurativeConstant): Byte = when (constant) {
-        FigurativeConstant.SPACES -> encoding.spaceByte
-        FigurativeConstant.ZEROS -> encoding.zeroByte
-        FigurativeConstant.QUOTES -> encoding.quoteByte
-        FigurativeConstant.LOW_VALUES -> encoding.lowValueByte
-        FigurativeConstant.HIGH_VALUES -> encoding.highValueByte
-    }
+    protected fun figurativeFillByte(constant: FigurativeConstant): Byte =
+        encoding.fillByte(constant)
 
     open fun isEqualTo(other: CobolItem): Boolean = compareTo(other) == 0
 

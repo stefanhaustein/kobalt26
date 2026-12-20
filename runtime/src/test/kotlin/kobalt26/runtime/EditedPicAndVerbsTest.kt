@@ -12,7 +12,9 @@ import kobalt26.runtime.data.ZEROS
 import kobalt26.runtime.data.allOf
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.encoding.also
+import kobalt26.runtime.ops.InspectMode
 import kobalt26.runtime.ops.StringPart
+import kobalt26.runtime.ops.UnstringDelimiter
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -418,5 +420,42 @@ class EditedPicAndVerbsTest {
 
         CollatingProg().run()
         assertEquals("TTTTTTT\n", out.toString())
+    }
+
+    @Test
+    fun inspectStringUnstringOnOverpunchedSignedDisplay() {
+        val out = StringBuilder()
+
+        class SignedStringOpsProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val NUM by pic("S9(4)", value = -103)
+            val CNT by pic("99", value = 0)
+            val STR_OUT by pic("X(6)", value = SPACES)
+            val PART1 by pic("X(4)", value = SPACES)
+            val PART2 by pic("X(4)", value = SPACES)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                inspectTallying(NUM, counter = CNT, mode = InspectMode.CHARACTERS)
+                inspectReplacing(NUM, mode = InspectMode.ALL, pattern = "0", by = "9")
+                string(StringPart(NUM), into = STR_OUT)
+                unstring(
+                    source = NUM,
+                    delimiters = listOf(UnstringDelimiter("1")),
+                    into = listOf(PART1, PART2),
+                )
+                display(
+                    CNT.intValue(), "|", NUM.decimal(), "|", NUM.rawText(), "|",
+                    STR_OUT.stringValue().trim(), "|", PART1.stringValue().trim(), "|",
+                    PART2.stringValue().trim(),
+                )
+                stopRun()
+            }
+        }
+
+        SignedStringOpsProg().run()
+        assertEquals("4|-9193|919L|919L|9|9L\n", out.toString())
     }
 }

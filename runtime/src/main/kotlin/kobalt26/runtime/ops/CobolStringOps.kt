@@ -25,17 +25,9 @@ enum class InspectMode {
 
 internal object CobolStringOps {
     fun textOf(value: Any, encoding: CobolEncoding): String = when (value) {
-        is CobolItem -> value.displayString()
+        is CobolItem -> value.rawText()
         is AllLiteral -> value.pattern
-        is FigurativeConstant -> when (value) {
-            FigurativeConstant.SPACES -> " "
-            FigurativeConstant.ZEROS -> "0"
-            FigurativeConstant.QUOTES -> "\""
-            FigurativeConstant.LOW_VALUES ->
-                encoding.decode(byteArrayOf(encoding.lowValueByte), 0, 1)
-            FigurativeConstant.HIGH_VALUES ->
-                encoding.decode(byteArrayOf(encoding.highValueByte), 0, 1)
-        }
+        is FigurativeConstant -> encoding.decode(byteArrayOf(encoding.fillByte(value)), 0, 1)
         else -> value.toString()
     }
 
@@ -102,7 +94,7 @@ internal object CobolStringOps {
         notOnOverflow: (() -> Unit)?,
     ) {
         source.ensureBound()
-        val src = source.displayString()
+        val src = source.rawText()
         var idx = (pointer?.intValue() ?: 1) - 1
         if (idx < 0 || idx >= src.length) {
             onOverflow?.invoke()
@@ -185,6 +177,46 @@ internal object CobolStringOps {
         return if (start >= end) IntRange.EMPTY else start until end
     }
 
+    private fun findMatches(
+        text: String,
+        window: IntRange,
+        mode: InspectMode,
+        pattern: String,
+    ): List<Int> {
+        if (pattern.isEmpty() || window.isEmpty()) return emptyList()
+        val limit = window.last + 1 - pattern.length
+        if (limit < window.first) return emptyList()
+        val matches = mutableListOf<Int>()
+        when (mode) {
+            InspectMode.ALL -> {
+                var i = window.first
+                while (i <= limit) {
+                    if (text.startsWith(pattern, i)) {
+                        matches.add(i)
+                        i += pattern.length
+                    } else {
+                        i++
+                    }
+                }
+            }
+            InspectMode.LEADING -> {
+                var i = window.first
+                while (i <= limit && text.startsWith(pattern, i)) {
+                    matches.add(i)
+                    i += pattern.length
+                }
+            }
+            InspectMode.FIRST -> {
+                val found = text.indexOf(pattern, startIndex = window.first)
+                if (found in window.first..limit) {
+                    matches.add(found)
+                }
+            }
+            InspectMode.CHARACTERS -> {}
+        }
+        return matches
+    }
+
     fun executeInspectTallying(
         target: CobolItem,
         counter: CobolField,
@@ -194,46 +226,14 @@ internal object CobolStringOps {
         after: Any?,
         encoding: CobolEncoding,
     ) {
-        target.ensureBound()
-        val text = target.displayString()
+        val text = target.rawText()
         val window = inspectWindow(text, encoding, before, after)
         if (window.isEmpty()) return
-        val sub = text.substring(window.first, window.last + 1)
 
-        val count = when (mode) {
-            InspectMode.CHARACTERS -> sub.length
-            InspectMode.ALL -> {
-                val pat = textOf(requireNotNull(pattern), encoding)
-                if (pat.isEmpty()) 0 else {
-                    var c = 0
-                    var i = 0
-                    while (i <= sub.length - pat.length) {
-                        if (sub.startsWith(pat, i)) {
-                            c++
-                            i += pat.length
-                        } else {
-                            i++
-                        }
-                    }
-                    c
-                }
-            }
-            InspectMode.LEADING -> {
-                val pat = textOf(requireNotNull(pattern), encoding)
-                if (pat.isEmpty()) 0 else {
-                    var c = 0
-                    var i = 0
-                    while (i <= sub.length - pat.length && sub.startsWith(pat, i)) {
-                        c++
-                        i += pat.length
-                    }
-                    c
-                }
-            }
-            InspectMode.FIRST -> {
-                val pat = textOf(requireNotNull(pattern), encoding)
-                if (pat.isNotEmpty() && sub.contains(pat)) 1 else 0
-            }
+        val count = if (mode == InspectMode.CHARACTERS) {
+            window.last - window.first + 1
+        } else {
+            findMatches(text, window, mode, textOf(requireNotNull(pattern), encoding)).size
         }
         if (count > 0) {
             counter.assignDecimal(counter.decimal().add(count.toBigDecimal()))
@@ -249,56 +249,22 @@ internal object CobolStringOps {
         after: Any?,
         encoding: CobolEncoding,
     ) {
-        target.ensureBound()
-        val text = target.displayString()
+        val text = target.rawText()
         val window = inspectWindow(text, encoding, before, after)
         if (window.isEmpty()) return
 
         val chars = text.toCharArray()
         val repl = textOf(by, encoding)
-
-        when (mode) {
-            InspectMode.CHARACTERS -> {
-                val ch = repl.first()
-                for (i in window) chars[i] = ch
+        if (mode == InspectMode.CHARACTERS) {
+            val ch = repl.first()
+            for (i in window) chars[i] = ch
+        } else {
+            val pat = textOf(requireNotNull(pattern), encoding)
+            require(pat.length == repl.length) {
+                "INSPECT REPLACING lengths must match: '$pat' vs '$repl'"
             }
-            InspectMode.ALL -> {
-                val pat = textOf(requireNotNull(pattern), encoding)
-                require(pat.length == repl.length) {
-                    "INSPECT REPLACING lengths must match: '${pat}' vs '${repl}'"
-                }
-                var i = window.first
-                val limit = window.last + 1 - pat.length
-                while (i <= limit) {
-                    if (text.startsWith(pat, i)) {
-                        for (k in pat.indices) chars[i + k] = repl[k]
-                        i += pat.length
-                    } else {
-                        i++
-                    }
-                }
-            }
-            InspectMode.LEADING -> {
-                val pat = textOf(requireNotNull(pattern), encoding)
-                require(pat.length == repl.length) {
-                    "INSPECT REPLACING lengths must match: '${pat}' vs '${repl}'"
-                }
-                var i = window.first
-                val limit = window.last + 1 - pat.length
-                while (i <= limit && text.startsWith(pat, i)) {
-                    for (k in pat.indices) chars[i + k] = repl[k]
-                    i += pat.length
-                }
-            }
-            InspectMode.FIRST -> {
-                val pat = textOf(requireNotNull(pattern), encoding)
-                require(pat.length == repl.length) {
-                    "INSPECT REPLACING lengths must match: '${pat}' vs '${repl}'"
-                }
-                val found = text.indexOf(pat, startIndex = window.first)
-                if (found >= 0 && found + pat.length <= window.last + 1) {
-                    for (k in pat.indices) chars[found + k] = repl[k]
-                }
+            for (start in findMatches(text, window, mode, pat)) {
+                for (k in pat.indices) chars[start + k] = repl[k]
             }
         }
         val encoded = encoding.encode(String(chars))
@@ -313,8 +279,7 @@ internal object CobolStringOps {
         after: Any?,
         encoding: CobolEncoding,
     ) {
-        target.ensureBound()
-        val text = target.displayString()
+        val text = target.rawText()
         val window = inspectWindow(text, encoding, before, after)
         if (window.isEmpty()) return
 

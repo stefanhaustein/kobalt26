@@ -40,3 +40,15 @@ tasks.named("compileTestKotlin") {
 tasks.test {
     useJUnitPlatform()
 }
+
+val runNistCorpus by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Downloads NIST COBOL-85 suite into build/nist and runs transpiler diagnostics."
+    dependsOn("testClasses")
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass.set("kobalt26.e2e.nist.NistCorpusRunner")
+    args(
+        layout.buildDirectory.dir("nist").get().asFile.absolutePath,
+        project.findProperty("nistModule")?.toString() ?: "NC",
+    )
+}

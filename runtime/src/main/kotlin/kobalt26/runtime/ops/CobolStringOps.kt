@@ -28,6 +28,7 @@ internal object CobolStringOps {
         is FigurativeConstant -> when (value) {
             FigurativeConstant.SPACES -> " "
             FigurativeConstant.ZEROS -> "0"
+            FigurativeConstant.QUOTES -> "\""
             FigurativeConstant.LOW_VALUES -> "\u0000"
             FigurativeConstant.HIGH_VALUES -> encoding.decode(byteArrayOf(0xFF.toByte()), 0, 1)
         }

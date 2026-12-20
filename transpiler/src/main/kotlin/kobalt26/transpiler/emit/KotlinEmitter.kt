@@ -107,6 +107,7 @@ class KotlinEmitter(
         }
         line("import kobalt26.runtime.data.HIGH_VALUES")
         line("import kobalt26.runtime.data.LOW_VALUES")
+        line("import kobalt26.runtime.data.QUOTES")
         line("import kobalt26.runtime.data.SPACES")
         line("import kobalt26.runtime.data.ZEROS")
         if (includeProgramImports) {
@@ -234,6 +235,7 @@ class KotlinEmitter(
         is ValueSpecIr.Figurative -> when (value.name) {
             "SPACES" -> "SPACES"
             "ZEROS" -> "ZEROS"
+            "QUOTES" -> "QUOTES"
             "LOW-VALUES" -> "LOW_VALUES"
             "HIGH-VALUES" -> "HIGH_VALUES"
             else -> error("Unsupported figurative constant '${value.name}'")
@@ -498,6 +500,9 @@ class KotlinEmitter(
                     stmt.until != null -> {
                         line("${pad}performUntil($target$thruPart, until = { ${renderExpr(stmt.until)} })")
                     }
+                    stmt.times != null -> {
+                        line("${pad}performTimes($target$thruPart, times = ${renderExpr(stmt.times)})")
+                    }
                     else -> line("${pad}perform($target$thruPart)")
                 }
             }
@@ -658,6 +663,7 @@ class KotlinEmitter(
         is ExprIr.Figurative -> when (expr.name) {
             "SPACES" -> "SPACES"
             "ZEROS" -> "ZEROS"
+            "QUOTES" -> "QUOTES"
             "LOW-VALUES" -> "LOW_VALUES"
             "HIGH-VALUES" -> "HIGH_VALUES"
             "TRUE" -> "true"

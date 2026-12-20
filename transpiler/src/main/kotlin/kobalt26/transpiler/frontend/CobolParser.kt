@@ -33,17 +33,13 @@ class CobolParser(
     private val fixedFormat: Boolean = true,
 ) {
 
-    private val exprParser = PrattParser<Scanner<CobolTokenType>, Unit, ExprIr>(
+    private val arithParser = PrattParser<Scanner<CobolTokenType>, Unit, ExprIr>(
         parsePrimary = { s, _ -> parsePrimaryExpr(s) },
         buildUnary = { _, _, op, operand -> ExprIr.Unary(op, operand) },
         buildBinary = { _, _, op, left, right -> ExprIr.Binary(op, left, right) },
-        Operator.Infix(1, "OR"),
-        Operator.Infix(2, "AND"),
-        Operator.Prefix(3, "NOT"),
-        Operator.Infix(4, "=", "<>", "<", "<=", ">", ">="),
-        Operator.Infix(5, "+", "-"),
-        Operator.Infix(6, "*", "/"),
-        Operator.Prefix(7, "+", "-"),
+        Operator.Infix(1, "+", "-"),
+        Operator.Infix(2, "*", "/"),
+        Operator.Prefix(3, "+", "-"),
     )
 
     fun parseProgram(): CobolProgramIr {
@@ -318,8 +314,29 @@ class CobolParser(
                     usage = parseUsageWord()
                 }
                 isWord("DISPLAY") || isWord("COMP") || isWord("COMP-3")
-                    || isWord("COMP-4") || isWord("BINARY") || isWord("PACKED-DECIMAL") -> {
+                    || isWord("COMP-4") || isWord("BINARY") || isWord("PACKED-DECIMAL")
+                    || isWord("COMPUTATIONAL") || isWord("COMPUTATIONAL-3")
+                    || isWord("COMPUTATIONAL-4") || isWord("INDEX") -> {
                     usage = parseUsageWord()
+                }
+                scanner.tryConsume("SYNC") || scanner.tryConsume("SYNCHRONIZED") -> {
+                    scanner.tryConsume("LEFT") || scanner.tryConsume("RIGHT")
+                }
+                scanner.tryConsume("JUST") || scanner.tryConsume("JUSTIFIED") -> {
+                    scanner.tryConsume("RIGHT")
+                }
+                scanner.tryConsume("SIGN") -> {
+                    scanner.tryConsume("IS")
+                    scanner.tryConsume("LEADING") || scanner.tryConsume("TRAILING")
+                    if (scanner.tryConsume("SEPARATE")) {
+                        scanner.tryConsume("CHARACTER")
+                    }
+                }
+                isWord("LEADING") || isWord("TRAILING") -> {
+                    scanner.consume()
+                    if (scanner.tryConsume("SEPARATE")) {
+                        scanner.tryConsume("CHARACTER")
+                    }
                 }
                 scanner.tryConsume("REDEFINES") -> {
                     redefines = scanner.consume(CobolTokenType.WORD).text
@@ -365,8 +382,8 @@ class CobolParser(
         val tok = scanner.consume(CobolTokenType.WORD).text
         return when (tok) {
             "DISPLAY" -> UsageIr.DISPLAY
-            "COMP", "COMP-4", "BINARY" -> UsageIr.COMP
-            "COMP-3", "PACKED-DECIMAL" -> UsageIr.COMP_3
+            "COMP", "COMP-4", "BINARY", "COMPUTATIONAL", "COMPUTATIONAL-4", "INDEX" -> UsageIr.COMP
+            "COMP-3", "PACKED-DECIMAL", "COMPUTATIONAL-3" -> UsageIr.COMP_3
             else -> throw scanner.exception("Unsupported USAGE '$tok'")
         }
     }
@@ -406,6 +423,14 @@ class CobolParser(
                 val sign = scanner.consume().text
                 val num = scanner.consume().text
                 ValueSpecIr.NumberLiteral(sign + num)
+            }
+            tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
+                scanner.consume()
+                parseSingleValue()
+            }
+            tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
+                scanner.consume()
+                ValueSpecIr.Figurative("QUOTES")
             }
             tok.type == CobolTokenType.WORD && tok.text in FIGURATIVE_NAMES -> {
                 scanner.consume()
@@ -497,6 +522,21 @@ class CobolParser(
 
         val paragraphs = mutableListOf<ParagraphIr>()
         while (!scanner.eof) {
+            if (isSectionHeader()) {
+                val secName = scanner.consume(CobolTokenType.WORD).text
+                scanner.consume("SECTION")
+                if (scanner.current.type == CobolTokenType.WORD && scanner.current.text.all(Char::isDigit)) {
+                    scanner.consume()
+                }
+                scanner.consume(".")
+                val secStmts = mutableListOf<StatementIr>()
+                while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
+                    if (scanner.tryConsume(".")) continue
+                    secStmts.add(parseStatement())
+                }
+                paragraphs.add(ParagraphIr(secName, secStmts))
+                continue
+            }
             if (!isParagraphHeader()) {
                 throw scanner.exception(
                     "Expected paragraph header, got '${scanner.current.text}'"
@@ -505,13 +545,19 @@ class CobolParser(
             val name = scanner.consume(CobolTokenType.WORD).text
             scanner.consume(".")
             val stmts = mutableListOf<StatementIr>()
-            while (!scanner.eof && !isParagraphHeader()) {
+            while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
                 if (scanner.tryConsume(".")) continue
                 stmts.add(parseStatement())
             }
             paragraphs.add(ParagraphIr(name, stmts))
         }
         return usingParams to paragraphs
+    }
+
+    private fun isSectionHeader(): Boolean {
+        val curr = scanner.current
+        if (curr.type != CobolTokenType.WORD) return false
+        return scanner.lookAhead(1).text == "SECTION"
     }
 
     private fun isParagraphHeader(): Boolean {
@@ -523,7 +569,7 @@ class CobolParser(
 
     private fun parseStatementsUntil(vararg terminators: String): List<StatementIr> {
         val stmts = mutableListOf<StatementIr>()
-        while (!scanner.eof && !isSymbol(".") && !isParagraphHeader()) {
+        while (!scanner.eof && !isSymbol(".") && !isSectionHeader() && !isParagraphHeader()) {
             if (scanner.current.type == CobolTokenType.WORD
                 && scanner.current.text in terminators
             ) {
@@ -985,6 +1031,7 @@ class CobolParser(
         } else {
             null
         }
+        var times: ExprIr? = null
         var varying: VaryingIr? = null
         var until: ExprIr? = null
         if (scanner.tryConsume("VARYING")) {
@@ -998,8 +1045,13 @@ class CobolParser(
             varying = VaryingIr(variable, from, by, cond)
         } else if (scanner.tryConsume("UNTIL")) {
             until = parseExpr()
+        } else if (!scanner.eof && !isSymbol(".") && !isStatementBoundary()
+            && scanner.lookAhead(1).text == "TIMES"
+        ) {
+            times = parseAtomExpr()
+            scanner.consume("TIMES")
         }
-        return StatementIr.Perform(target, thru, varying, until)
+        return StatementIr.Perform(target, thru, times, varying, until)
     }
 
     private fun parseOpen(): StatementIr.Open {
@@ -1056,6 +1108,13 @@ class CobolParser(
         scanner.consume("WRITE")
         val record = parseFieldRef()
         val from = if (scanner.tryConsume("FROM")) parseAtomExpr() else null
+        if (scanner.tryConsume("BEFORE") || scanner.tryConsume("AFTER")) {
+            scanner.tryConsume("ADVANCING")
+            if (!scanner.tryConsume("PAGE")) {
+                parseAtomExpr()
+                scanner.tryConsume("LINE") || scanner.tryConsume("LINES")
+            }
+        }
         return StatementIr.Write(record, from)
     }
 
@@ -1103,7 +1162,102 @@ class CobolParser(
 
     // --- Expressions ---
 
-    private fun parseExpr(): ExprIr = exprParser.parseExpression(scanner, Unit)
+    private fun parseExpr(): ExprIr = parseOrExpr()
+
+    private fun parseOrExpr(): ExprIr {
+        var left = parseAndExpr()
+        while (scanner.tryConsume("OR")) {
+            left = ExprIr.Binary("OR", left, parseAndExpr())
+        }
+        return left
+    }
+
+    private fun parseAndExpr(): ExprIr {
+        var left = parseNotExpr()
+        while (scanner.tryConsume("AND")) {
+            left = ExprIr.Binary("AND", left, parseNotExpr())
+        }
+        return left
+    }
+
+    private fun parseNotExpr(): ExprIr {
+        if (scanner.tryConsume("NOT")) {
+            return ExprIr.Unary("NOT", parseNotExpr())
+        }
+        return parseComparisonExpr()
+    }
+
+    private fun parseComparisonExpr(): ExprIr {
+        val left = arithParser.parseExpression(scanner, Unit)
+        val op = tryParseRelationalOp() ?: return left
+        val right = arithParser.parseExpression(scanner, Unit)
+        return ExprIr.Binary(op, left, right)
+    }
+
+    private fun tryParseRelationalOp(): String? {
+        val hadIs = scanner.tryConsume("IS")
+        val negated = if (isWord("NOT") && looksLikeRelationalAfterNot()) {
+            scanner.consume("NOT")
+            true
+        } else {
+            false
+        }
+        val baseOp = when {
+            scanner.tryConsume("=") -> "="
+            scanner.tryConsume("<>") -> "<>"
+            scanner.tryConsume("<=") -> "<="
+            scanner.tryConsume(">=") -> ">="
+            scanner.tryConsume("<") -> "<"
+            scanner.tryConsume(">") -> ">"
+            scanner.tryConsume("EQUAL") -> {
+                scanner.tryConsume("TO")
+                "="
+            }
+            scanner.tryConsume("GREATER") -> {
+                scanner.tryConsume("THAN")
+                if (scanner.tryConsume("OR")) {
+                    scanner.consume("EQUAL")
+                    scanner.tryConsume("TO")
+                    ">="
+                } else {
+                    ">"
+                }
+            }
+            scanner.tryConsume("LESS") -> {
+                scanner.tryConsume("THAN")
+                if (scanner.tryConsume("OR")) {
+                    scanner.consume("EQUAL")
+                    scanner.tryConsume("TO")
+                    "<="
+                } else {
+                    "<"
+                }
+            }
+            else -> {
+                if (hadIs) {
+                    throw scanner.exception(
+                        "Expected relational operator after IS, got '${scanner.current.text}'"
+                    )
+                }
+                return null
+            }
+        }
+        if (!negated) return baseOp
+        return when (baseOp) {
+            "=" -> "<>"
+            "<>" -> "="
+            "<" -> ">="
+            "<=" -> ">"
+            ">" -> "<="
+            ">=" -> "<"
+            else -> baseOp
+        }
+    }
+
+    private fun looksLikeRelationalAfterNot(): Boolean {
+        val next = scanner.lookAhead(1).text
+        return next in setOf("=", "<>", "<", "<=", ">", ">=", "EQUAL", "GREATER", "LESS")
+    }
 
     private fun parsePrimaryExpr(s: Scanner<CobolTokenType>): ExprIr {
         if (s.tryConsume("(")) {
@@ -1124,6 +1278,19 @@ class CobolParser(
             tok.type == CobolTokenType.NUMBER -> {
                 scanner.consume()
                 ExprIr.NumberLit(tok.text)
+            }
+            tok.text == "+" || tok.text == "-" -> {
+                val sign = scanner.consume().text
+                val num = scanner.consume().text
+                ExprIr.NumberLit(sign + num)
+            }
+            tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
+                scanner.consume()
+                parseAtomExpr()
+            }
+            tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
+                scanner.consume()
+                ExprIr.Figurative("QUOTES")
             }
             tok.type == CobolTokenType.WORD && tok.text in FIGURATIVE_NAMES -> {
                 scanner.consume()
@@ -1205,7 +1372,10 @@ class CobolParser(
     companion object {
         private val DATA_CLAUSE_KEYWORDS = setOf(
             "PIC", "PICTURE", "USAGE", "DISPLAY", "COMP", "COMP-3", "COMP-4",
-            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "INDEXED", "VALUE", "VALUES", "BLANK",
+            "COMPUTATIONAL", "COMPUTATIONAL-3", "COMPUTATIONAL-4", "INDEX",
+            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "INDEXED",
+            "SYNC", "SYNCHRONIZED", "JUST", "JUSTIFIED", "SIGN", "LEADING", "TRAILING",
+            "VALUE", "VALUES", "BLANK",
         )
 
         private val FIGURATIVE_NAMES = setOf(

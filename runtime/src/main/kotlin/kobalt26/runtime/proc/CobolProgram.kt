@@ -359,6 +359,16 @@ abstract class CobolProgram(
         executeRange(startIndex = target.index, thruIndex = thru.index)
     }
 
+    protected fun performTimes(target: Paragraph, thru: Paragraph = target, times: Int) {
+        repeat(times) {
+            executeRange(startIndex = target.index, thruIndex = thru.index)
+        }
+    }
+
+    protected fun performTimes(target: Paragraph, thru: Paragraph = target, times: CobolField) {
+        performTimes(target, thru, times.intValue())
+    }
+
     protected fun performUntil(
         target: Paragraph,
         thru: Paragraph = target,
@@ -519,6 +529,7 @@ abstract class CobolProgram(
             val fill = when (source) {
                 FigurativeConstant.SPACES -> encoding.spaceByte
                 FigurativeConstant.ZEROS -> encoding.zeroByte
+                FigurativeConstant.QUOTES -> encoding.quoteByte
                 FigurativeConstant.LOW_VALUES -> 0x00.toByte()
                 FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
             }

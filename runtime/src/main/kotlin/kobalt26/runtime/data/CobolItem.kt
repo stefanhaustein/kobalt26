@@ -5,6 +5,7 @@ import kobalt26.runtime.encoding.CobolEncoding
 enum class FigurativeConstant {
     SPACES,
     ZEROS,
+    QUOTES,
     LOW_VALUES,
     HIGH_VALUES,
 }
@@ -12,6 +13,8 @@ enum class FigurativeConstant {
 val SPACES: FigurativeConstant = FigurativeConstant.SPACES
 val ZEROS: FigurativeConstant = FigurativeConstant.ZEROS
 val ZERO: FigurativeConstant = FigurativeConstant.ZEROS
+val QUOTES: FigurativeConstant = FigurativeConstant.QUOTES
+val QUOTE: FigurativeConstant = FigurativeConstant.QUOTES
 val LOW_VALUES: FigurativeConstant = FigurativeConstant.LOW_VALUES
 val HIGH_VALUES: FigurativeConstant = FigurativeConstant.HIGH_VALUES
 

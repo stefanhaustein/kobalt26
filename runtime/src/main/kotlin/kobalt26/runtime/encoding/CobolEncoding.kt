@@ -16,6 +16,7 @@ class CobolEncoding(
 ) {
     val spaceByte: Byte = " ".toByteArray(charset)[0]
     val zeroByte: Byte = "0".toByteArray(charset)[0]
+    val quoteByte: Byte = "\"".toByteArray(charset)[0]
 
     fun encode(text: String): ByteArray = text.toByteArray(charset)
 

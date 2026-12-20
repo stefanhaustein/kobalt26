@@ -215,6 +215,7 @@ sealed interface StatementIr {
     data class Perform(
         val target: String,
         val thru: String? = null,
+        val times: ExprIr? = null,
         val varying: VaryingIr? = null,
         val until: ExprIr? = null,
     ) : StatementIr

@@ -246,6 +246,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
             otherBranch = stmt.otherBranch.map(::resolveStatement),
         )
         is StatementIr.Perform -> stmt.copy(
+            times = stmt.times?.let(::resolveExpr),
             varying = stmt.varying?.let { v ->
                 v.copy(
                     variable = resolveRef(v.variable),

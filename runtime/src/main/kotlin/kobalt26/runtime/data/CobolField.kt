@@ -87,6 +87,7 @@ class CobolField(
         val fill = when (constant) {
             FigurativeConstant.SPACES -> encoding.spaceByte
             FigurativeConstant.ZEROS -> encoding.zeroByte
+            FigurativeConstant.QUOTES -> encoding.quoteByte
             FigurativeConstant.LOW_VALUES -> 0x00.toByte()
             FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
         }
@@ -145,7 +146,16 @@ class CobolField(
         }
         val d = decimal()
         val negative = d.signum() < 0
-        val digits = d.unscaledValue().abs().toString().padStart(pic.totalDigits, '0')
+        val displayWidth = if (pic.usage == Usage.COMP) {
+            when (byteLength) {
+                2 -> 5
+                4 -> 10
+                else -> 20
+            }
+        } else {
+            pic.totalDigits
+        }
+        val digits = d.unscaledValue().abs().toString().padStart(displayWidth, '0')
         if (!pic.signed) {
             return digits
         }

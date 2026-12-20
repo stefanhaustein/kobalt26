@@ -1,7 +1,7 @@
 # kobalt26
 
 Prototype and design notes for a COBOL DSL and runtime in Kotlin. The goal is to establish the
-feasibility of mechanical migration of legacy COBOL programs onto the JVM, so behavior can be
+feasibility of mechanical migration of COBOL programs onto the JVM, so behavior can be
 tested against the original COBOL before refactoring into idiomatic Kotlin.
 
 Kotlin fits this approach because its pragmatic DSL features (property delegates, named and default
@@ -163,15 +163,13 @@ verified against `cobc -std=ibm`.
 - **Operations (`runtime`)**: MOVE (elementary and group, with COBOL padding and truncation), ADD,
   SUBTRACT, COMPUTE with ROUNDED and ON SIZE ERROR, encoding-aware comparisons, IF/ELSE, EVALUATE
   (via Kotlin `when`), and DISPLAY.
-- **Differential benchmark (`e2e`)**: A hand-translated batch transaction summarizer
-  (`tx_summary.cob`) verified against live `cobc -std=ibm` runs, plus unit tests covering EBCDIC
-  and ASCII byte layouts and collating order.
-
-### Planned next
-
-- **Transpiler (`transpiler`)**: COBOL-to-Kotlin source generator using
-  [parsek](https://github.com/kobjects/parsek) behind an internal IR, verified end-to-end against
-  `cobc -std=ibm` in `e2e`.
+- **Transpiler (`transpiler`)**: Minimal COBOL-to-Kotlin source generator using
+  [parsek](https://github.com/kobjects/parsek) behind an internal IR with qualified field
+  resolution, covering the prototype subset above.
+- **Verification (`runtime` and `e2e`)**: Unit tests in `runtime` covering EBCDIC/ASCII byte
+  layouts, collating order, and a direct hand-translated `tx_summary` test; differential tests in
+  `e2e` transpiling `tx_summary.cob`, compiling the generated Kotlin, and comparing its output
+  against `cobc -std=ibm`.
 
 ### Out of scope for the prototype
 
@@ -180,3 +178,15 @@ verified against `cobc -std=ibm`.
 - Complex verbs and clauses (SORT/MERGE, INSPECT, STRING/UNSTRING, SEARCH, CORRESPONDING, OCCURS
   DEPENDING ON, reference modification, intrinsic functions)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
+
+## Running Tests
+
+```bash
+./gradlew check
+```
+
+The `e2e` differential test requires GnuCOBOL (`cobc`) on `PATH`. To run tests without `cobc`:
+
+```bash
+./gradlew :runtime:test :transpiler:test
+```

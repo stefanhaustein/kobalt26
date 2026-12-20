@@ -27,12 +27,18 @@ private object StopRunSignal : Throwable(null, null, false, false) {
     private fun readResolve(): Any = StopRunSignal
 }
 
+private object GoBackSignal : Throwable(null, null, false, false) {
+    private fun readResolve(): Any = GoBackSignal
+}
+
 abstract class CobolProgram(
     val encoding: CobolEncoding = CobolEncoding.ASCII_IBM,
     private val output: Appendable = System.out,
 ) {
     private val topLevelRecords = mutableListOf<TopLevelRecord>()
+    private val linkageRecords = mutableListOf<CobolItem>()
     private val paragraphs = mutableListOf<Paragraph>()
+    private val calledPrograms = mutableMapOf<Any, CobolProgram>()
     private var initialized = false
 
     private data class TopLevelRecord(
@@ -111,6 +117,49 @@ abstract class CobolProgram(
         falseMatcher = falseValue?.let(::toConditionMatcher),
     )
 
+    // --- Linkage section delegates ---
+
+    protected fun linkagePic(
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+    ): CobolGroup.ItemDelegateProvider<CobolField> {
+        val field = CobolField(PicSpec.parse(picture, usage))
+        linkageRecords.add(field)
+        return CobolGroup.ItemDelegateProvider(field)
+    }
+
+    protected fun <T : CobolGroup> linkageGroup(
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<T> {
+        val child = factory()
+        linkageRecords.add(child)
+        return CobolGroup.ItemDelegateProvider(child)
+    }
+
+    protected fun <T : CobolGroup> linkageOccurs(
+        times: Int,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val table = CobolTable(List(times) { factory() })
+        linkageRecords.add(table)
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun linkageOccurs(
+        times: Int,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val spec = PicSpec.parse(picture, usage)
+        val table = CobolTable(List(times) { CobolField(spec) })
+        linkageRecords.add(table)
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected open fun linkageParams(): List<CobolItem> = linkageRecords
+
     // --- Procedure division delegates ---
 
     protected fun paragraph(
@@ -179,7 +228,46 @@ abstract class CobolProgram(
             executeRange(startIndex = 0, thruIndex = -1)
         } catch (_: StopRunSignal) {
             // Normal termination via STOP RUN
+        } catch (_: GoBackSignal) {
+            // Normal termination of top-level program via GOBACK
         }
+    }
+
+    fun invokeSubprogram(vararg args: CobolItem) {
+        if (!initialized) {
+            initialize()
+        }
+        val params = linkageParams()
+        require(args.size >= params.size) {
+            "Subprogram ${this::class.simpleName} expects ${params.size} USING arguments, got ${args.size}"
+        }
+        for (i in params.indices) {
+            val arg = args[i]
+            arg.ensureBound()
+            params[i].bindTo(arg.buffer, arg.absoluteOffset, arg.encoding)
+        }
+        if (paragraphs.isEmpty()) return
+        try {
+            executeRange(startIndex = 0, thruIndex = -1)
+        } catch (_: GoBackSignal) {
+            // Normal return to caller via GOBACK
+        }
+    }
+
+    protected fun <T : CobolProgram> callSubprogram(
+        key: Any,
+        factory: (CobolEncoding, Appendable) -> T,
+        vararg args: CobolItem,
+    ) {
+        val callee = calledPrograms.getOrPut(key) { factory(encoding, output) }
+        callee.invokeSubprogram(*args)
+    }
+
+    protected inline fun <reified T : CobolProgram> call(
+        noinline factory: (CobolEncoding, Appendable) -> T,
+        vararg args: CobolItem,
+    ) {
+        callSubprogram(T::class, factory, *args)
     }
 
     private fun executeRange(startIndex: Int, thruIndex: Int) {
@@ -286,6 +374,10 @@ abstract class CobolProgram(
 
     protected fun exit() {
         // Explicit no-op matching COBOL EXIT paragraph
+    }
+
+    protected fun goback(): Nothing {
+        throw GoBackSignal
     }
 
     protected fun stopRun(): Nothing {

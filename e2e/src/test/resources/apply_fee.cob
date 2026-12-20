@@ -1,0 +1,26 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. APPLY-FEE.
+
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-FEE               PIC S9(5)V99 COMP-3 VALUE 0.
+       01  WS-CALL-COUNT        PIC 9(3) VALUE 0.
+
+       LINKAGE SECTION.
+       COPY ACCT-REC.
+       01  LS-RATE              PIC 9(1)V9(4) COMP-3.
+       01  LS-RESULT            PIC X(2).
+
+       PROCEDURE DIVISION USING ACCT-RECORD LS-RATE LS-RESULT.
+       0000-CALC.
+           ADD 1 TO WS-CALL-COUNT
+           IF NOT ACCT-ACTIVE
+               MOVE "NO" TO LS-RESULT
+               DISPLAY "CALL#" WS-CALL-COUNT " SKIP " ACCT-ID
+               GOBACK
+           END-IF
+           COMPUTE WS-FEE ROUNDED = ACCT-BAL * LS-RATE
+           SUBTRACT WS-FEE FROM ACCT-BAL
+           MOVE "OK" TO LS-RESULT
+           DISPLAY "CALL#" WS-CALL-COUNT " FEE=" WS-FEE
+           GOBACK.

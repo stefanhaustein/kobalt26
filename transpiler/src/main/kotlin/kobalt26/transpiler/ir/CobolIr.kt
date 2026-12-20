@@ -27,6 +27,7 @@ data class DataItemIr(
     val redefines: String? = null,
     val occurs: Int? = null,
     val children: List<DataItemIr> = emptyList(),
+    val copybookClass: String? = null,
 ) {
     val isFiller: Boolean get() = name == "FILLER"
     val isCondition: Boolean get() = level == 88
@@ -99,8 +100,13 @@ sealed interface StatementIr {
         val until: ExprIr? = null,
     ) : StatementIr
     data class GoTo(val target: String) : StatementIr
+    data class Call(
+        val programName: String,
+        val usingArgs: List<FieldRefIr> = emptyList(),
+    ) : StatementIr
     data class Display(val items: List<ExprIr>) : StatementIr
     data object Exit : StatementIr
+    data object GoBack : StatementIr
     data object StopRun : StatementIr
 }
 
@@ -112,6 +118,8 @@ data class ParagraphIr(
 data class CobolProgramIr(
     val programId: String,
     val dataItems: List<DataItemIr>,
+    val linkageItems: List<DataItemIr> = emptyList(),
+    val usingParams: List<String> = emptyList(),
     val paragraphs: List<ParagraphIr>,
     val mutableConditions: Set<List<String>> = emptySet(),
 )

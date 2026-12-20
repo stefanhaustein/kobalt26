@@ -8,6 +8,9 @@ class SymbolResolver(private val program: CobolProgramIr) {
         for (item in program.dataItems) {
             indexItem(item, emptyList())
         }
+        for (item in program.linkageItems) {
+            indexItem(item, emptyList())
+        }
     }
 
     private fun indexItem(item: DataItemIr, ancestors: List<String>) {
@@ -131,7 +134,8 @@ class SymbolResolver(private val program: CobolProgramIr) {
             },
             until = stmt.until?.let(::resolveExpr),
         )
-        is StatementIr.GoTo, StatementIr.Exit, StatementIr.StopRun -> stmt
+        is StatementIr.Call -> stmt.copy(usingArgs = stmt.usingArgs.map(::resolveRef))
+        is StatementIr.GoTo, StatementIr.Exit, StatementIr.GoBack, StatementIr.StopRun -> stmt
         is StatementIr.Display -> stmt.copy(items = stmt.items.map(::resolveExpr))
     }
 }

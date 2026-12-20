@@ -1,5 +1,6 @@
 package kobalt26.transpiler.frontend
 
+import kobalt26.transpiler.emit.IdentifierMapper
 import kobalt26.transpiler.ir.CobolProgramIr
 import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
@@ -16,7 +17,11 @@ import org.kobjects.parsek.expression.Operator
 import org.kobjects.parsek.expression.PrattParser
 import org.kobjects.parsek.tokenizer.Scanner
 
-class CobolParser(private val scanner: Scanner<CobolTokenType>) {
+class CobolParser(
+    private val scanner: Scanner<CobolTokenType>,
+    private val copybookResolver: (String) -> String? = { null },
+    private val fixedFormat: Boolean = true,
+) {
 
     private val exprParser = PrattParser<Scanner<CobolTokenType>, Unit, ExprIr>(
         parsePrimary = { s, _ -> parsePrimaryExpr(s) },
@@ -33,18 +38,36 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
 
     fun parseProgram(): CobolProgramIr {
         val programId = parseIdentificationDivision()
-        val dataItems = if (isWord("DATA")) {
+        val (workingStorage, linkageSection) = if (isWord("DATA")) {
             parseDataDivision()
         } else {
-            emptyList()
+            emptyList<DataItemIr>() to emptyList()
         }
-        val paragraphs = if (isWord("PROCEDURE")) {
+        val (usingParams, paragraphs) = if (isWord("PROCEDURE")) {
             parseProcedureDivision()
         } else {
-            emptyList()
+            emptyList<String>() to emptyList()
         }
-        val raw = CobolProgramIr(programId, dataItems, paragraphs)
+        val raw = CobolProgramIr(
+            programId = programId,
+            dataItems = workingStorage,
+            linkageItems = linkageSection,
+            usingParams = usingParams,
+            paragraphs = paragraphs,
+        )
         return SymbolResolver(raw).resolve()
+    }
+
+    fun parseCopybook(): List<DataItemIr> {
+        val flat = mutableListOf<DataItemIr>()
+        while (!scanner.eof) {
+            if (scanner.tryConsume("COPY")) {
+                flat.addAll(parseCopyStatement())
+                continue
+            }
+            flat.add(parseDataItem())
+        }
+        return buildDataHierarchy(flat)
     }
 
     private fun parseIdentificationDivision(): String {
@@ -67,22 +90,72 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
         return id
     }
 
-    private fun parseDataDivision(): List<DataItemIr> {
+    private fun parseDataDivision(): Pair<List<DataItemIr>, List<DataItemIr>> {
         scanner.consume("DATA")
         scanner.consume("DIVISION")
         scanner.consume(".")
 
-        val flat = mutableListOf<DataItemIr>()
+        val workingStorageFlat = mutableListOf<DataItemIr>()
+        val linkageFlat = mutableListOf<DataItemIr>()
+        var inLinkage = false
+
         while (!scanner.eof && !isWord("PROCEDURE")) {
             if (isWord("WORKING-STORAGE")) {
                 scanner.consume("WORKING-STORAGE")
                 scanner.consume("SECTION")
                 scanner.consume(".")
+                inLinkage = false
                 continue
             }
-            flat.add(parseDataItem())
+            if (isWord("LINKAGE")) {
+                scanner.consume("LINKAGE")
+                scanner.consume("SECTION")
+                scanner.consume(".")
+                inLinkage = true
+                continue
+            }
+            val target = if (inLinkage) linkageFlat else workingStorageFlat
+            if (scanner.tryConsume("COPY")) {
+                target.addAll(parseCopyStatement())
+                continue
+            }
+            target.add(parseDataItem())
         }
-        return buildDataHierarchy(flat)
+        return buildDataHierarchy(workingStorageFlat) to buildDataHierarchy(linkageFlat)
+    }
+
+    private fun parseCopyStatement(): List<DataItemIr> {
+        val rawName = scanner.consume().text
+        val copyName = if (rawName.startsWith("\"") || rawName.startsWith("'")) {
+            unquote(rawName).uppercase()
+        } else {
+            rawName.uppercase()
+        }
+        scanner.consume(".")
+        val copySource = copybookResolver(copyName)
+            ?: throw scanner.exception("Copybook '$copyName' not found")
+        val copyParser = CobolParser(
+            CobolLexer.scanner(copySource, fixedFormat = fixedFormat),
+            copybookResolver = copybookResolver,
+            fixedFormat = fixedFormat,
+        )
+        val parsed = copyParser.parseCopybook()
+        return if (parsed.size == 1 && parsed[0].level == 1 && parsed[0].isGroup) {
+            val root = parsed[0]
+            listOf(root.copy(copybookClass = IdentifierMapper.toClassName(root.name)))
+        } else {
+            flattenHierarchy(parsed)
+        }
+    }
+
+    private fun flattenHierarchy(items: List<DataItemIr>): List<DataItemIr> {
+        val out = mutableListOf<DataItemIr>()
+        fun walk(item: DataItemIr) {
+            out.add(item.copy(children = emptyList()))
+            for (c in item.children) walk(c)
+        }
+        for (i in items) walk(i)
+        return out
     }
 
     private fun parseDataItem(): DataItemIr {
@@ -224,7 +297,8 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
 
     private fun buildDataHierarchy(flat: List<DataItemIr>): List<DataItemIr> {
         class Node(val item: DataItemIr, val children: MutableList<Node> = mutableListOf()) {
-            fun toIr(): DataItemIr = item.copy(children = children.map(Node::toIr))
+            fun toIr(): DataItemIr =
+                if (children.isEmpty()) item else item.copy(children = children.map(Node::toIr))
         }
 
         val roots = mutableListOf<Node>()
@@ -232,6 +306,13 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
         var lastNon88: Node? = null
 
         for (item in flat) {
+            // Preserve pre-built copybook 01-level groups intact
+            if (item.copybookClass != null) {
+                stack.clear()
+                roots.add(Node(item))
+                lastNon88 = null
+                continue
+            }
             val node = Node(item)
             if (item.level == 88) {
                 val parent = lastNon88
@@ -261,9 +342,18 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
 
     // --- PROCEDURE DIVISION ---
 
-    private fun parseProcedureDivision(): List<ParagraphIr> {
+    private fun parseProcedureDivision(): Pair<List<String>, List<ParagraphIr>> {
         scanner.consume("PROCEDURE")
         scanner.consume("DIVISION")
+        val usingParams = mutableListOf<String>()
+        if (scanner.tryConsume("USING")) {
+            while (!scanner.eof && !isSymbol(".")) {
+                scanner.tryConsume("BY")
+                scanner.tryConsume("REFERENCE")
+                usingParams.add(scanner.consume(CobolTokenType.WORD).text)
+                scanner.tryConsume(",")
+            }
+        }
         scanner.consume(".")
 
         val paragraphs = mutableListOf<ParagraphIr>()
@@ -282,7 +372,7 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
             }
             paragraphs.add(ParagraphIr(name, stmts))
         }
-        return paragraphs
+        return usingParams to paragraphs
     }
 
     private fun isParagraphHeader(): Boolean {
@@ -317,10 +407,15 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
             "EVALUATE" -> parseEvaluate()
             "PERFORM" -> parsePerform()
             "GO" -> parseGoTo()
+            "CALL" -> parseCall()
             "DISPLAY" -> parseDisplay()
             "EXIT" -> {
                 scanner.consume("EXIT")
                 StatementIr.Exit
+            }
+            "GOBACK" -> {
+                scanner.consume("GOBACK")
+                StatementIr.GoBack
             }
             "STOP" -> {
                 scanner.consume("STOP")
@@ -458,6 +553,23 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
         return StatementIr.GoTo(target)
     }
 
+    private fun parseCall(): StatementIr.Call {
+        scanner.consume("CALL")
+        val progTok = scanner.consume(CobolTokenType.STRING)
+        val progName = unquote(progTok.text).uppercase()
+        val usingArgs = mutableListOf<FieldRefIr>()
+        if (scanner.tryConsume("USING")) {
+            while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+                scanner.tryConsume("BY")
+                scanner.tryConsume("REFERENCE")
+                usingArgs.add(parseFieldRef())
+                scanner.tryConsume(",")
+            }
+        }
+        scanner.tryConsume("END-CALL")
+        return StatementIr.Call(progName, usingArgs)
+    }
+
     private fun parseDisplay(): StatementIr.Display {
         scanner.consume("DISPLAY")
         val items = mutableListOf<ExprIr>()
@@ -568,13 +680,31 @@ class CobolParser(private val scanner: Scanner<CobolTokenType>) {
 
         private val STATEMENT_KEYWORDS = setOf(
             "MOVE", "ADD", "SUBTRACT", "COMPUTE", "SET", "IF", "ELSE", "END-IF",
-            "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "GO", "DISPLAY", "EXIT", "STOP",
+            "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "GO", "CALL", "END-CALL",
+            "DISPLAY", "EXIT", "GOBACK", "STOP",
             "END-ADD", "END-SUBTRACT", "END-COMPUTE",
         )
 
         private val BOUNDARY_KEYWORDS = STATEMENT_KEYWORDS + setOf("ON", "SIZE")
 
-        fun parse(source: String, fixedFormat: Boolean = true): CobolProgramIr =
-            CobolParser(CobolLexer.scanner(source, fixedFormat)).parseProgram()
+        fun parse(
+            source: String,
+            fixedFormat: Boolean = true,
+            copybookResolver: (String) -> String? = { null },
+        ): CobolProgramIr = CobolParser(
+            CobolLexer.scanner(source, fixedFormat),
+            copybookResolver = copybookResolver,
+            fixedFormat = fixedFormat,
+        ).parseProgram()
+
+        fun parseCopybook(
+            source: String,
+            fixedFormat: Boolean = true,
+            copybookResolver: (String) -> String? = { null },
+        ): List<DataItemIr> = CobolParser(
+            CobolLexer.scanner(source, fixedFormat),
+            copybookResolver = copybookResolver,
+            fixedFormat = fixedFormat,
+        ).parseCopybook()
     }
 }

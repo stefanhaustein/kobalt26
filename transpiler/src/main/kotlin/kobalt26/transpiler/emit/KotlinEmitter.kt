@@ -16,27 +16,24 @@ class KotlinEmitter(
 ) {
     private val sb = StringBuilder()
 
+    fun emitCopybook(item: DataItemIr): String {
+        sb.clear()
+        val className = classNameOverride ?: IdentifierMapper.toClassName(item.name)
+
+        emitHeader(includeProgramImports = false)
+        line("class $className : CobolGroup() {")
+        for (child in item.children) {
+            emitDataItem(child, listOf(item.name), emptySet(), indent = 1, isLinkage = false)
+        }
+        line("}")
+        return sb.toString()
+    }
+
     fun emit(program: CobolProgramIr): String {
         sb.clear()
         val className = classNameOverride ?: IdentifierMapper.toClassName(program.programId)
 
-        line("@file:Suppress(\"PropertyName\")")
-        line()
-        if (packageName.isNotEmpty()) {
-            line("package $packageName")
-            line()
-        }
-        line("import kobalt26.runtime.data.COMP")
-        line("import kobalt26.runtime.data.COMP_3")
-        line("import kobalt26.runtime.data.CobolGroup")
-        line("import kobalt26.runtime.data.HIGH_VALUES")
-        line("import kobalt26.runtime.data.LOW_VALUES")
-        line("import kobalt26.runtime.data.SPACES")
-        line("import kobalt26.runtime.data.ZEROS")
-        line("import kobalt26.runtime.encoding.CobolEncoding")
-        line("import kobalt26.runtime.proc.CobolProgram")
-        line("import java.math.BigDecimal")
-        line()
+        emitHeader(includeProgramImports = true)
         line("class $className(")
         line("    encoding: CobolEncoding = CobolEncoding.ASCII_IBM,")
         line("    output: Appendable = System.out,")
@@ -44,9 +41,21 @@ class KotlinEmitter(
         line()
 
         for (item in program.dataItems) {
-            emitDataItem(item, emptyList(), program.mutableConditions, indent = 1)
+            emitDataItem(item, emptyList(), program.mutableConditions, indent = 1, isLinkage = false)
         }
-        if (program.dataItems.isNotEmpty() && program.paragraphs.isNotEmpty()) {
+        for (item in program.linkageItems) {
+            emitDataItem(item, emptyList(), program.mutableConditions, indent = 1, isLinkage = true)
+        }
+        if (program.usingParams.isNotEmpty()) {
+            val refs = program.usingParams.joinToString(", ") {
+                IdentifierMapper.toKotlinIdentifier(it)
+            }
+            line()
+            line("    override fun linkageParams(): List<CobolItem> = listOf($refs)")
+        }
+        if ((program.dataItems.isNotEmpty() || program.linkageItems.isNotEmpty())
+            && program.paragraphs.isNotEmpty()
+        ) {
             line()
         }
         for ((idx, para) in program.paragraphs.withIndex()) {
@@ -57,11 +66,37 @@ class KotlinEmitter(
         return sb.toString()
     }
 
+    private fun emitHeader(includeProgramImports: Boolean) {
+        line("@file:Suppress(\"PropertyName\")")
+        line()
+        if (packageName.isNotEmpty()) {
+            line("package $packageName")
+            line()
+        }
+        line("import kobalt26.runtime.data.COMP")
+        line("import kobalt26.runtime.data.COMP_3")
+        line("import kobalt26.runtime.data.CobolGroup")
+        if (includeProgramImports) {
+            line("import kobalt26.runtime.data.CobolItem")
+        }
+        line("import kobalt26.runtime.data.HIGH_VALUES")
+        line("import kobalt26.runtime.data.LOW_VALUES")
+        line("import kobalt26.runtime.data.SPACES")
+        line("import kobalt26.runtime.data.ZEROS")
+        if (includeProgramImports) {
+            line("import kobalt26.runtime.encoding.CobolEncoding")
+            line("import kobalt26.runtime.proc.CobolProgram")
+        }
+        line("import java.math.BigDecimal")
+        line()
+    }
+
     private fun emitDataItem(
         item: DataItemIr,
         ancestors: List<String>,
         mutableConditions: Set<List<String>>,
         indent: Int,
+        isLinkage: Boolean,
     ) {
         val pad = "    ".repeat(indent)
         if (item.isFiller && item.pic != null) {
@@ -74,13 +109,17 @@ class KotlinEmitter(
         val path = ancestors + item.name
 
         if (item.isGroup) {
-            val groupClass = IdentifierMapper.toClassName(item.name)
-            line("${pad}class $groupClass : CobolGroup() {")
-            for (child in item.children) {
-                emitDataItem(child, path, mutableConditions, indent + 1)
+            val groupClass = item.copybookClass ?: IdentifierMapper.toClassName(item.name)
+            if (item.copybookClass == null) {
+                line("${pad}class $groupClass : CobolGroup() {")
+                for (child in item.children) {
+                    emitDataItem(child, path, mutableConditions, indent + 1, isLinkage = false)
+                }
+                line("$pad}")
             }
-            line("$pad}")
             val delegate = when {
+                isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, ::$groupClass)"
+                isLinkage -> "linkageGroup(::$groupClass)"
                 item.redefines != null -> {
                     val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
                     "redefines($target, ::$groupClass)"
@@ -90,8 +129,14 @@ class KotlinEmitter(
             }
             line("${pad}val $propName by $delegate")
         } else {
-            val args = buildPicArgs(requireNotNull(item.pic), item.usage, item.value)
+            val args = buildPicArgs(
+                requireNotNull(item.pic),
+                item.usage,
+                if (isLinkage) null else item.value,
+            )
             val delegate = when {
+                isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $args)"
+                isLinkage -> "linkagePic($args)"
                 item.redefines != null -> {
                     val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
                     "redefines($target, $args)"
@@ -175,7 +220,9 @@ class KotlinEmitter(
                 }
             }
             is StatementIr.Add -> {
-                emitArithCall("add", "to", stmt.source, stmt.target, stmt.rounded, stmt.onSizeError, indent)
+                emitArithCall(
+                    "add", "to", stmt.source, stmt.target, stmt.rounded, stmt.onSizeError, indent
+                )
             }
             is StatementIr.Subtract -> {
                 emitArithCall(
@@ -232,7 +279,9 @@ class KotlinEmitter(
             }
             is StatementIr.Perform -> {
                 val target = IdentifierMapper.toKotlinIdentifier(stmt.target)
-                val thruPart = stmt.thru?.let { ", thru = ${IdentifierMapper.toKotlinIdentifier(it)}" } ?: ""
+                val thruPart = stmt.thru?.let {
+                    ", thru = ${IdentifierMapper.toKotlinIdentifier(it)}"
+                } ?: ""
                 when {
                     stmt.varying != null -> {
                         val v = stmt.varying
@@ -253,11 +302,22 @@ class KotlinEmitter(
             is StatementIr.GoTo -> {
                 line("${pad}goTo(${IdentifierMapper.toKotlinIdentifier(stmt.target)})")
             }
+            is StatementIr.Call -> {
+                val calleeClass = IdentifierMapper.toClassName(stmt.programName)
+                val args = buildList {
+                    add("::$calleeClass")
+                    for (arg in stmt.usingArgs) {
+                        add(renderFieldRef(arg))
+                    }
+                }
+                line("${pad}call(${args.joinToString(", ")})")
+            }
             is StatementIr.Display -> {
                 val args = stmt.items.joinToString(", ") { renderExpr(it) }
                 line("${pad}display($args)")
             }
             StatementIr.Exit -> line("${pad}exit()")
+            StatementIr.GoBack -> line("${pad}goback()")
             StatementIr.StopRun -> line("${pad}stopRun()")
         }
     }

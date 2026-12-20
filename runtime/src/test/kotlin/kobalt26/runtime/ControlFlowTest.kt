@@ -91,4 +91,42 @@ class ControlFlowTest {
         prog.run()
         assertEquals("DATA=HDR1\nSEC_A.EXIT\nSEC_B.EXIT\n", out.toString())
     }
+
+    @Test
+    fun subprogramCallPersistsWorkingStorageAndMutatesLinkageByReference() {
+        val out = StringBuilder()
+
+        class AdderSub(
+            encoding: CobolEncoding,
+            output: Appendable,
+        ) : CobolProgram(encoding, output) {
+            val CALL_COUNT by pic("9(2)", value = 0)
+            val LS_TARGET by linkagePic("9(4)")
+            val LS_DELTA by linkagePic("9(2)")
+
+            override fun linkageParams() = listOf(LS_TARGET, LS_DELTA)
+
+            val RUN by paragraph {
+                add(1, to = CALL_COUNT)
+                add(LS_DELTA, to = LS_TARGET)
+                display("SUB#", CALL_COUNT, "=", LS_TARGET)
+                goback()
+            }
+        }
+
+        class CallerProg : CobolProgram(CobolEncoding.EBCDIC_1047, out) {
+            val ACC by pic("9(4)", value = 10)
+            val STEP by pic("9(2)", value = 5)
+
+            val MAIN by paragraph {
+                call(::AdderSub, ACC, STEP)
+                call(::AdderSub, ACC, STEP)
+                display("FINAL=", ACC)
+                stopRun()
+            }
+        }
+
+        CallerProg().run()
+        assertEquals("SUB#01=0015\nSUB#02=0020\nFINAL=0020\n", out.toString())
+    }
 }

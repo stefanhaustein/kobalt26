@@ -48,4 +48,54 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("add(\n                TX_RECORD.DETAIL_DATA.TX_AMOUNT,"), kt)
         assertTrue(kt.contains("OVF_HIT = true"), kt)
     }
+
+    @Test
+    fun transpilesCopybookLinkageAndCall() {
+        val copybook = """
+            |       01  ACCT-RECORD.
+            |           05  ACCT-ID          PIC X(6).
+            |           05  ACCT-BAL         PIC S9(7)V99 COMP-3.
+        """.trimMargin()
+        val callee = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. SUB-PROG.
+            |       DATA DIVISION.
+            |       LINKAGE SECTION.
+            |       COPY ACCT-REC.
+            |       01  LS-OUT               PIC X(2).
+            |       PROCEDURE DIVISION USING ACCT-RECORD LS-OUT.
+            |       0000-RUN.
+            |           MOVE "OK" TO LS-OUT
+            |           GOBACK.
+        """.trimMargin()
+        val caller = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. MAIN-PROG.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       COPY ACCT-REC.
+            |       01  WS-OUT               PIC X(2).
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           CALL "SUB-PROG" USING ACCT-RECORD WS-OUT
+            |           STOP RUN.
+        """.trimMargin()
+
+        val resolver: (String) -> String? = { if (it == "ACCT-REC") copybook else null }
+        val (copyClass, copyKt) = checkNotNull(CobolTranspiler.transpileCopybook(copybook, "demo"))
+        assertEquals("AcctRecord", copyClass)
+        assertTrue(copyKt.contains("class AcctRecord : CobolGroup()"), copyKt)
+
+        val calleeKt = CobolTranspiler.transpile(callee, "demo", copybookResolver = resolver)
+        assertTrue(calleeKt.contains("val ACCT_RECORD by linkageGroup(::AcctRecord)"), calleeKt)
+        assertTrue(
+            calleeKt.contains("override fun linkageParams(): List<CobolItem> = listOf(ACCT_RECORD, LS_OUT)"),
+            calleeKt,
+        )
+        assertTrue(calleeKt.contains("goback()"), calleeKt)
+
+        val callerKt = CobolTranspiler.transpile(caller, "demo", copybookResolver = resolver)
+        assertTrue(callerKt.contains("val ACCT_RECORD by group(::AcctRecord)"), callerKt)
+        assertTrue(callerKt.contains("call(::SubProg, ACCT_RECORD, WS_OUT)"), callerKt)
+    }
 }

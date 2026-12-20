@@ -5,7 +5,6 @@ import kobalt26.transpiler.ir.AlphabetEntryIr
 import kobalt26.transpiler.ir.CobolProgramIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.FieldRefIr
-import kobalt26.transpiler.ir.FileDescIr
 import kobalt26.transpiler.ir.FileOrgIr
 import kobalt26.transpiler.ir.FileSelectIr
 import kobalt26.transpiler.ir.SymbolResolver
@@ -30,7 +29,7 @@ class CobolParser(
         val (fileDescs, workingStorage, linkageSection) = if (scanner.isWord("DATA")) {
             dataParser.parseDataDivision()
         } else {
-            Triple(emptyList<FileDescIr>(), emptyList<DataItemIr>(), emptyList<DataItemIr>())
+            Triple(emptyList(), emptyList(), emptyList())
         }
         val (usingParams, paragraphs) = if (scanner.isWord("PROCEDURE")) {
             procParser.parseProcedureDivision()
@@ -50,7 +49,8 @@ class CobolParser(
         return SymbolResolver(raw).resolve()
     }
 
-    fun parseCopybook(): List<DataItemIr> = dataParser.parseCopybook()
+    fun parseCopybook(): List<DataItemIr> =
+        SymbolResolver.disambiguateItems(dataParser.parseCopybook())
 
     private fun parseIdentificationDivision(): String {
         scanner.consume("IDENTIFICATION")
@@ -107,20 +107,13 @@ class CobolParser(
         scanner.consume(".")
         var collatingName: String? = null
         while (!scanner.eof && !scanner.isSymbol(".") && !isEnvHeaderStart()) {
-            when {
-                scanner.tryConsume("PROGRAM") -> {
-                    if (scanner.tryConsume("COLLATING")) {
-                        scanner.tryConsume("SEQUENCE")
-                        scanner.tryConsume("IS")
-                        collatingName = scanner.consume(CobolTokenType.WORD).text
-                    }
-                }
-                scanner.tryConsume("COLLATING") -> {
-                    scanner.tryConsume("SEQUENCE")
-                    scanner.tryConsume("IS")
-                    collatingName = scanner.consume(CobolTokenType.WORD).text
-                }
-                else -> scanner.consume()
+            val consumedProgram = scanner.tryConsume("PROGRAM")
+            if (scanner.tryConsume("COLLATING")) {
+                scanner.tryConsume("SEQUENCE")
+                scanner.tryConsume("IS")
+                collatingName = scanner.consume(CobolTokenType.WORD).text
+            } else if (!consumedProgram) {
+                scanner.consume()
             }
         }
         scanner.tryConsume(".")
@@ -143,16 +136,14 @@ class CobolParser(
     }
 
     private fun parseAlphabetSpec(): List<AlphabetEntryIr>? {
-        if (scanner.tryConsume("NATIVE") || scanner.tryConsume("STANDARD-1")
-            || scanner.tryConsume("STANDARD-2") || scanner.tryConsume("EBCDIC")
-        ) {
+        if (scanner.tryConsumeAny("NATIVE", "STANDARD-1", "STANDARD-2", "EBCDIC")) {
             return null
         }
         val entries = mutableListOf<AlphabetEntryIr>()
         while (!scanner.eof && isAlphabetAtomStart()) {
             val first = parseAlphabetAtom()
             when {
-                scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH") -> {
+                scanner.tryConsumeAny("THRU", "THROUGH") -> {
                     val second = parseAlphabetAtom()
                     entries.add(AlphabetEntryIr.Range(first, second))
                 }
@@ -195,10 +186,9 @@ class CobolParser(
         }
     }
 
-    private fun isEnvHeaderStart(): Boolean =
-        scanner.isWord("SPECIAL-NAMES") || scanner.isWord("INPUT-OUTPUT")
-            || scanner.isWord("FILE-CONTROL") || scanner.isWord("I-O-CONTROL")
-            || scanner.isWord("DATA") || scanner.isWord("PROCEDURE")
+    private fun isEnvHeaderStart(): Boolean = scanner.isWordIn(
+        "SPECIAL-NAMES", "INPUT-OUTPUT", "FILE-CONTROL", "I-O-CONTROL", "DATA", "PROCEDURE",
+    )
 
     private fun parseSelectClause(): FileSelectIr {
         scanner.consume("SELECT")

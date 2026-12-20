@@ -141,32 +141,9 @@ internal class ExpressionParser(
     }
 
     fun parseAtomExpr(): ExprIr {
+        tryParseLiteral(scanner)?.let { return it }
         val tok = scanner.current
         return when {
-            tok.type == CobolTokenType.STRING -> {
-                scanner.consume()
-                LiteralIr.StringLit(unquoteCobol(tok.text))
-            }
-            tok.type == CobolTokenType.NUMBER -> {
-                scanner.consume()
-                LiteralIr.NumberLit(tok.text)
-            }
-            tok.text == "+" || tok.text == "-" -> {
-                val sign = scanner.consume().text
-                val num = scanner.consume().text
-                LiteralIr.NumberLit(sign + num)
-            }
-            tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
-                scanner.consume()
-                when (val inner = parseAtomExpr()) {
-                    is LiteralIr.StringLit -> LiteralIr.AllLit(inner.text)
-                    else -> inner
-                }
-            }
-            tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null -> {
-                scanner.consume()
-                LiteralIr.Figurative(requireNotNull(parseFigurative(tok.text)))
-            }
             tok.type == CobolTokenType.WORD && tok.text == "TRUE" -> {
                 scanner.consume()
                 ExprIr.BoolLit(true)
@@ -175,13 +152,7 @@ internal class ExpressionParser(
                 scanner.consume()
                 ExprIr.BoolLit(false)
             }
-            tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
-                scanner.consume()
-                LiteralIr.NumberLit(tok.text)
-            }
-            tok.type == CobolTokenType.WORD -> {
-                ExprIr.Ref(parseFieldRef())
-            }
+            tok.type == CobolTokenType.WORD -> ExprIr.Ref(parseFieldRef())
             else -> throw scanner.exception("Unexpected expression token '${tok.text}'")
         }
     }
@@ -189,7 +160,7 @@ internal class ExpressionParser(
     fun parseFieldRef(): FieldRefIr {
         val name = scanner.consume(CobolTokenType.WORD).text
         val qualifiers = mutableListOf<String>()
-        while (scanner.tryConsume("OF") || scanner.tryConsume("IN")) {
+        while (scanner.tryConsumeAny("OF", "IN")) {
             qualifiers.add(scanner.consume(CobolTokenType.WORD).text)
         }
         val subscripts = mutableListOf<ExprIr>()
@@ -197,13 +168,7 @@ internal class ExpressionParser(
         if (scanner.tryConsume("(")) {
             val first = parseSubscriptExpr()
             if (scanner.tryConsume(":")) {
-                val len = if (scanner.isSymbol(")")) {
-                    null
-                } else {
-                    arithParser.parseExpression(scanner, Unit)
-                }
-                scanner.consume(")")
-                refMod = RefModIr(first, len)
+                refMod = parseRefModTail(first)
             } else {
                 subscripts.add(first)
                 while (!scanner.eof && !scanner.isSymbol(")")) {
@@ -214,13 +179,7 @@ internal class ExpressionParser(
                 if (scanner.tryConsume("(")) {
                     val start = arithParser.parseExpression(scanner, Unit)
                     scanner.consume(":")
-                    val len = if (scanner.isSymbol(")")) {
-                        null
-                    } else {
-                        arithParser.parseExpression(scanner, Unit)
-                    }
-                    scanner.consume(")")
-                    refMod = RefModIr(start, len)
+                    refMod = parseRefModTail(start)
                 }
             }
         }
@@ -230,6 +189,12 @@ internal class ExpressionParser(
             subscripts = subscripts,
             refMod = refMod,
         )
+    }
+
+    private fun parseRefModTail(start: ExprIr): RefModIr {
+        val len = if (scanner.isSymbol(")")) null else arithParser.parseExpression(scanner, Unit)
+        scanner.consume(")")
+        return RefModIr(start, len)
     }
 
     private fun parseSubscriptExpr(): ExprIr {
@@ -252,8 +217,56 @@ internal class ExpressionParser(
 internal fun Scanner<CobolTokenType>.isWord(word: String): Boolean =
     current.type == CobolTokenType.WORD && current.text == word
 
+internal fun Scanner<CobolTokenType>.isWordIn(words: Set<String>): Boolean =
+    current.type == CobolTokenType.WORD && current.text in words
+
+internal fun Scanner<CobolTokenType>.isWordIn(vararg words: String): Boolean =
+    current.type == CobolTokenType.WORD && current.text in words
+
+internal fun Scanner<CobolTokenType>.tryConsumeAny(vararg words: String): Boolean {
+    for (w in words) {
+        if (tryConsume(w)) return true
+    }
+    return false
+}
+
 internal fun Scanner<CobolTokenType>.isSymbol(sym: String): Boolean =
     current.type == CobolTokenType.SYMBOL && current.text == sym
+
+internal fun tryParseLiteral(scanner: Scanner<CobolTokenType>): LiteralIr? {
+    val tok = scanner.current
+    return when {
+        tok.type == CobolTokenType.STRING -> {
+            scanner.consume()
+            LiteralIr.StringLit(unquoteCobol(tok.text))
+        }
+        tok.type == CobolTokenType.NUMBER -> {
+            scanner.consume()
+            LiteralIr.NumberLit(tok.text)
+        }
+        tok.text == "+" || tok.text == "-" -> {
+            val sign = scanner.consume().text
+            val num = scanner.consume().text
+            LiteralIr.NumberLit(sign + num)
+        }
+        tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
+            scanner.consume()
+            when (val inner = tryParseLiteral(scanner)) {
+                is LiteralIr.StringLit -> LiteralIr.AllLit(inner.text)
+                else -> inner ?: throw scanner.exception("Expected literal after ALL")
+            }
+        }
+        tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null -> {
+            scanner.consume()
+            LiteralIr.Figurative(requireNotNull(parseFigurative(tok.text)))
+        }
+        tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
+            scanner.consume()
+            LiteralIr.NumberLit(tok.text)
+        }
+        else -> null
+    }
+}
 
 internal fun unquoteCobol(quoted: String): String {
     val quote = quoted.first()

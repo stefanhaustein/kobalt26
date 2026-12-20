@@ -89,16 +89,11 @@ internal class ProcedureDivisionParser(
         return scanner.lookAhead(1).text == "."
     }
 
-    private fun isStatementBoundary(): Boolean {
-        val tok = scanner.current
-        return tok.type == CobolTokenType.WORD && tok.text in BOUNDARY_KEYWORDS
-    }
+    private fun isStatementBoundary(): Boolean = scanner.isWordIn(BOUNDARY_KEYWORDS)
 
     internal fun isAtOperandEnd(vararg stopWords: String): Boolean {
         if (scanner.eof || scanner.isSymbol(".") || isStatementBoundary()) return true
-        return stopWords.isNotEmpty()
-            && scanner.current.type == CobolTokenType.WORD
-            && scanner.current.text in stopWords
+        return stopWords.isNotEmpty() && scanner.isWordIn(*stopWords)
     }
 
     internal inline fun <T> parseOperandList(
@@ -151,11 +146,7 @@ internal class ProcedureDivisionParser(
         while (!scanner.eof && !scanner.isSymbol(".")
             && !isSectionHeader() && !isParagraphHeader()
         ) {
-            if (scanner.current.type == CobolTokenType.WORD
-                && scanner.current.text in terminators
-            ) {
-                break
-            }
+            if (scanner.isWordIn(*terminators)) break
             stmts.add(parseStatement())
         }
         return stmts
@@ -214,7 +205,7 @@ internal class ProcedureDivisionParser(
 
     private fun parseMove(): StatementIr {
         scanner.consume("MOVE")
-        if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
+        if (scanner.tryConsumeAny("CORRESPONDING", "CORR")) {
             val source = expr.parseFieldRef()
             scanner.consume("TO")
             val targets = parseOperandList(atLeastOne = true) { expr.parseFieldRef() }
@@ -309,8 +300,7 @@ internal class ProcedureDivisionParser(
 
     private fun parsePerform(): StatementIr {
         scanner.consume("PERFORM")
-        if (scanner.isWord("UNTIL") || scanner.isWord("VARYING")
-            || scanner.isWord("WITH") || scanner.isWord("TEST")
+        if (scanner.isWordIn("UNTIL", "VARYING", "WITH", "TEST")
             || isTimesAhead() || isStatementBoundary()
         ) {
             val ctrl = parsePerformControl()
@@ -319,7 +309,7 @@ internal class ProcedureDivisionParser(
             return StatementIr.InlinePerform(control = ctrl, body = body)
         }
         val target = scanner.consume(CobolTokenType.WORD).text
-        val thru = if (scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH")) {
+        val thru = if (scanner.tryConsumeAny("THRU", "THROUGH")) {
             scanner.consume(CobolTokenType.WORD).text
         } else {
             null

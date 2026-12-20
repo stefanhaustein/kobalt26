@@ -46,46 +46,10 @@ class SymbolResolver(private val program: CobolProgramIr) {
         }
     }
 
-    private fun collectTopLevelReserved(items: List<DataItemIr>, used: MutableSet<String>) {
-        fun walkIndices(item: DataItemIr) {
-            used.addAll(item.indexedBy)
-            for (c in item.children) walkIndices(c)
-        }
-        for (item in items) {
-            if (item.name != "FILLER" && !item.isCondition) used.add(item.name)
-            walkIndices(item)
-        }
-    }
-
     private fun disambiguateScope(
         items: List<DataItemIr>,
         scopeUsed: MutableSet<String>,
-    ): List<DataItemIr> = items.map { item ->
-        if (item.children.isEmpty()) return@map item
-        val childScopeUsed = if (item.isGroup) {
-            item.children
-                .filter { it.name != "FILLER" && !it.isCondition }
-                .mapTo(mutableSetOf()) { it.name }
-        } else {
-            null
-        }
-        val updatedChildren = item.children.map { child ->
-            if (child.isCondition) {
-                if (scopeUsed.add(child.name)) {
-                    child
-                } else {
-                    var n = 2
-                    while (!scopeUsed.add("${child.name}-$n")) n++
-                    child.copy(emitName = "${child.name}-$n")
-                }
-            } else if (childScopeUsed != null) {
-                disambiguateScope(listOf(child), childScopeUsed).single()
-            } else {
-                child
-            }
-        }
-        item.copy(children = updatedChildren)
-    }
+    ): List<DataItemIr> = Companion.disambiguateScope(items, scopeUsed)
 
     private fun indexItem(item: DataItemIr, ancestors: List<String>) {
         if (item.name == "FILLER") return
@@ -161,10 +125,9 @@ class SymbolResolver(private val program: CobolProgramIr) {
         }
         val resolvedPath = matching.single().emitPath
         val occursDepths = if (ref.subscripts.isNotEmpty()) {
-            val found = (0 until resolvedPath.size).filter { d ->
+            resolvedPath.indices.filter { d ->
                 resolvedPath.subList(0, d + 1) in occursPaths
-            }
-            if (found.isNotEmpty()) found else listOf(resolvedPath.lastIndex)
+            }.ifEmpty { listOf(resolvedPath.lastIndex) }
         } else {
             emptyList()
         }
@@ -211,14 +174,14 @@ class SymbolResolver(private val program: CobolProgramIr) {
         return true
     }
 
+    private fun categoryOf(item: DataItemIr): PicCategory? =
+        item.pic?.let { PicSpec.parse(it, blankWhenZero = item.blankWhenZero).category }
+
     private fun isNonNumericRef(expr: ExprIr): Boolean {
         val ref = (expr as? ExprIr.Ref)?.ref ?: return false
         if (ref.refMod != null) return true
         val item = itemsByPath[ref.resolvedPath] ?: return false
-        if (item.isGroup) return true
-        val pic = item.pic ?: return false
-        val cat = PicSpec.parse(pic, blankWhenZero = item.blankWhenZero).category
-        return cat != PicCategory.NUMERIC
+        return item.isGroup || categoryOf(item) != PicCategory.NUMERIC
     }
 
     private fun integerLitAsString(expr: ExprIr): ExprIr {
@@ -258,10 +221,12 @@ class SymbolResolver(private val program: CobolProgramIr) {
             val rawTargets = if (preserveRaw) {
                 resolvedTargets.mapIndexedNotNull { idx, tgt ->
                     val item = itemsByPath[tgt.resolvedPath]
-                    val isAlphaOrGroup = item != null && (item.isGroup || item.pic?.let { pic ->
-                        val cat = PicSpec.parse(pic, blankWhenZero = item.blankWhenZero).category
-                        cat == PicCategory.ALPHANUMERIC || cat == PicCategory.ALPHANUMERIC_EDITED
-                    } == true)
+                    val cat = item?.let(::categoryOf)
+                    val isAlphaOrGroup = item != null && (
+                        item.isGroup
+                            || cat == PicCategory.ALPHANUMERIC
+                            || cat == PicCategory.ALPHANUMERIC_EDITED
+                    )
                     if (isAlphaOrGroup) idx else null
                 }.toSet()
             } else {
@@ -457,13 +422,10 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
         fun isEligible(item: DataItemIr): Boolean =
             !item.isFiller && !item.isCondition && !item.isIndex
-                && item.level != 66 && item.redefines == null && item.occurs == null
+                && item.redefines == null && item.occurs == null
 
-        fun isNumericElementary(item: DataItemIr): Boolean {
-            val pic = item.pic ?: return false
-            return PicSpec.parse(pic, blankWhenZero = item.blankWhenZero).category ==
-                PicCategory.NUMERIC
-        }
+        fun isNumericElementary(item: DataItemIr): Boolean =
+            categoryOf(item) == PicCategory.NUMERIC
 
         fun childRef(parent: FieldRefIr, relPath: List<String>): FieldRefIr = FieldRefIr(
             name = relPath.last(),
@@ -508,5 +470,71 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
         walk(srcGroup, dstGroup, emptyList())
         return pairs
+    }
+
+    companion object {
+        internal fun disambiguateItems(items: List<DataItemIr>): List<DataItemIr> {
+            val topUsed = mutableSetOf<String>()
+            collectTopLevelReserved(items, topUsed)
+            return disambiguateScope(items, topUsed)
+        }
+
+        private fun collectTopLevelReserved(items: List<DataItemIr>, used: MutableSet<String>) {
+            fun walkIndices(item: DataItemIr) {
+                used.addAll(item.indexedBy)
+                for (c in item.children) walkIndices(c)
+            }
+            for (item in items) {
+                if (!item.isFiller && !item.isCondition) used.add(item.name)
+                walkIndices(item)
+            }
+        }
+
+        private fun disambiguateScope(
+            items: List<DataItemIr>,
+            scopeUsed: MutableSet<String>,
+        ): List<DataItemIr> {
+            var fillerCounter = 1
+            return items.map { rawItem ->
+                val needsSynthetic = rawItem.name == "FILLER" && (
+                    rawItem.isGroup || rawItem.occurs != null
+                        || rawItem.redefines != null || rawItem.children.isNotEmpty()
+                )
+                val item = if (needsSynthetic) {
+                    while (!scopeUsed.add("FILLER-$fillerCounter")) fillerCounter++
+                    rawItem.copy(name = "FILLER-${fillerCounter++}", isAnonymous = true)
+                } else {
+                    rawItem
+                }
+                if (item.children.isEmpty()) return@map item
+                val childScopeUsed = if (item.isGroup) {
+                    item.children
+                        .filter { !it.isFiller && !it.isCondition }
+                        .mapTo(mutableSetOf()) { it.name }
+                } else {
+                    null
+                }
+                val nonCondChildren = item.children.filter { !it.isCondition }
+                val disambiguatedNonCond = if (childScopeUsed != null) {
+                    disambiguateScope(nonCondChildren, childScopeUsed).iterator()
+                } else {
+                    nonCondChildren.iterator()
+                }
+                val updatedChildren = item.children.map { child ->
+                    if (child.isCondition) {
+                        if (scopeUsed.add(child.name)) {
+                            child
+                        } else {
+                            var n = 2
+                            while (!scopeUsed.add("${child.name}-$n")) n++
+                            child.copy(emitName = "${child.name}-$n")
+                        }
+                    } else {
+                        disambiguatedNonCond.next()
+                    }
+                }
+                item.copy(children = updatedChildren)
+            }
+        }
     }
 }

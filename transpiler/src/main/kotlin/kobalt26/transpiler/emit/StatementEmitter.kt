@@ -22,10 +22,7 @@ internal class StatementEmitter(
 ) {
     private var inSentenceBlock: Boolean = false
 
-    fun emitParagraph(
-        para: ParagraphIr,
-        fnName: String = IdentifierMapper.toKotlinIdentifier(para.name),
-    ) {
+    fun emitParagraph(para: ParagraphIr, fnName: String) {
         out.block("fun $fnName() {") {
             emitStatements(para.statements)
         }
@@ -35,7 +32,7 @@ internal class StatementEmitter(
         for (s in stmts) emitStatement(s)
     }
 
-    fun emitStatement(stmt: StatementIr) {
+    private fun emitStatement(stmt: StatementIr) {
         when (stmt) {
             is StatementIr.Move -> {
                 val src = renderExpr(stmt.source)
@@ -559,7 +556,7 @@ internal class StatementEmitter(
     }
 
     fun renderFieldRef(ref: FieldRefIr): String {
-        val path = if (ref.resolvedPath.isNotEmpty()) ref.resolvedPath else listOf(ref.name)
+        val path = ref.resolvedPath.ifEmpty { listOf(ref.name) }
         val depthToSub = mutableMapOf<Int, String>()
         for ((k, sub) in ref.subscripts.withIndex()) {
             val depth = ref.occursDepths.getOrNull(k) ?: path.lastIndex
@@ -619,7 +616,7 @@ internal class StatementEmitter(
         }
     }
 
-    fun renderAllLiteral(text: String): String {
+    private fun renderAllLiteral(text: String): String {
         useImport("kobalt26.runtime.data.allOf")
         return "allOf(\"${escapeKotlinString(text)}\")"
     }

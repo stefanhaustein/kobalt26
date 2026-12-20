@@ -153,7 +153,7 @@ internal class DataDivisionParser(
             ?: throw scanner.exception("Expected level number, got '$levelText'")
 
         val name = if (scanner.current.type == CobolTokenType.WORD
-            && scanner.current.text !in DATA_CLAUSE_KEYWORDS
+            && !scanner.isWordIn(DATA_CLAUSE_KEYWORDS)
         ) {
             scanner.consume().text
         } else {
@@ -173,7 +173,7 @@ internal class DataDivisionParser(
 
         while (!scanner.eof && !scanner.isSymbol(".")) {
             when {
-                scanner.tryConsume("PIC") || scanner.tryConsume("PICTURE") -> {
+                scanner.tryConsumeAny("PIC", "PICTURE") -> {
                     scanner.tryConsume("IS")
                     pic = readContiguousPic()
                 }
@@ -190,18 +190,14 @@ internal class DataDivisionParser(
                     usage = parseUsageWord()
                     explicitUsage = true
                 }
-                scanner.isWord("DISPLAY") || scanner.isWord("COMP") || scanner.isWord("COMP-3")
-                    || scanner.isWord("COMP-4") || scanner.isWord("BINARY")
-                    || scanner.isWord("PACKED-DECIMAL") || scanner.isWord("COMPUTATIONAL")
-                    || scanner.isWord("COMPUTATIONAL-3") || scanner.isWord("COMPUTATIONAL-4")
-                    || scanner.isWord("INDEX") -> {
+                scanner.isWordIn(USAGE_WORDS.keys) -> {
                     usage = parseUsageWord()
                     explicitUsage = true
                 }
-                scanner.tryConsume("SYNC") || scanner.tryConsume("SYNCHRONIZED") -> {
-                    scanner.tryConsume("LEFT") || scanner.tryConsume("RIGHT")
+                scanner.tryConsumeAny("SYNC", "SYNCHRONIZED") -> {
+                    scanner.tryConsumeAny("LEFT", "RIGHT")
                 }
-                scanner.tryConsume("JUST") || scanner.tryConsume("JUSTIFIED") -> {
+                scanner.tryConsumeAny("JUST", "JUSTIFIED") -> {
                     scanner.tryConsume("RIGHT")
                     justifiedRight = true
                 }
@@ -209,7 +205,7 @@ internal class DataDivisionParser(
                     scanner.tryConsume("IS")
                     signMode = parseSignMode()
                 }
-                scanner.isWord("LEADING") || scanner.isWord("TRAILING") -> {
+                scanner.isWordIn("LEADING", "TRAILING") -> {
                     signMode = parseSignMode()
                 }
                 scanner.tryConsume("REDEFINES") -> {
@@ -224,13 +220,13 @@ internal class DataDivisionParser(
                 scanner.tryConsume("INDEXED") -> {
                     scanner.tryConsume("BY")
                     while (!scanner.eof && !scanner.isSymbol(".")
-                        && scanner.current.text !in DATA_CLAUSE_KEYWORDS
+                        && !scanner.isWordIn(DATA_CLAUSE_KEYWORDS)
                     ) {
                         indexedBy.add(scanner.consume(CobolTokenType.WORD).text)
                     }
                 }
-                scanner.tryConsume("VALUE") || scanner.tryConsume("VALUES") -> {
-                    scanner.tryConsume("IS") || scanner.tryConsume("ARE")
+                scanner.tryConsumeAny("VALUE", "VALUES") -> {
+                    scanner.tryConsumeAny("IS", "ARE")
                     value = if (level == 88) parseConditionValues() else parseSingleValue()
                 }
                 else -> throw scanner.exception(
@@ -258,13 +254,7 @@ internal class DataDivisionParser(
 
     private fun parseUsageWord(): UsageIr {
         val tok = scanner.consume(CobolTokenType.WORD).text
-        return when (tok) {
-            "DISPLAY" -> UsageIr.DISPLAY
-            "COMP", "COMP-4", "BINARY", "COMPUTATIONAL", "COMPUTATIONAL-4" -> UsageIr.COMP
-            "COMP-3", "PACKED-DECIMAL", "COMPUTATIONAL-3" -> UsageIr.COMP_3
-            "INDEX" -> UsageIr.INDEX
-            else -> throw scanner.exception("Unsupported USAGE '$tok'")
-        }
+        return USAGE_WORDS[tok] ?: throw scanner.exception("Unsupported USAGE '$tok'")
     }
 
     private fun parseSignMode(): SignModeIr {
@@ -309,46 +299,14 @@ internal class DataDivisionParser(
         return sb.toString()
     }
 
-    private fun parseSingleValue(): LiteralIr {
-        val tok = scanner.current
-        return when {
-            tok.type == CobolTokenType.STRING -> {
-                scanner.consume()
-                LiteralIr.StringLit(unquoteCobol(tok.text))
-            }
-            tok.type == CobolTokenType.NUMBER -> {
-                scanner.consume()
-                LiteralIr.NumberLit(tok.text)
-            }
-            tok.text == "+" || tok.text == "-" -> {
-                val sign = scanner.consume().text
-                val num = scanner.consume().text
-                LiteralIr.NumberLit(sign + num)
-            }
-            tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
-                scanner.consume()
-                when (val inner = parseSingleValue()) {
-                    is LiteralIr.StringLit -> LiteralIr.AllLit(inner.text)
-                    else -> inner
-                }
-            }
-            tok.type == CobolTokenType.WORD && parseFigurative(tok.text) != null -> {
-                scanner.consume()
-                LiteralIr.Figurative(requireNotNull(parseFigurative(tok.text)))
-            }
-            tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
-                scanner.consume()
-                LiteralIr.NumberLit(tok.text)
-            }
-            else -> throw scanner.exception("Unsupported VALUE literal '${tok.text}'")
-        }
-    }
+    private fun parseSingleValue(): LiteralIr = tryParseLiteral(scanner)
+        ?: throw scanner.exception("Unsupported VALUE literal '${scanner.current.text}'")
 
     private fun parseConditionValues(): ValueSpecIr.ConditionValues {
         val entries = mutableListOf<ConditionEntryIr>()
         while (!scanner.eof && !scanner.isSymbol(".")) {
             val first = parseSingleValue()
-            if (scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH")) {
+            if (scanner.tryConsumeAny("THRU", "THROUGH")) {
                 val second = parseSingleValue()
                 entries.add(ConditionEntryIr.Range(first, second))
             } else {
@@ -430,39 +388,25 @@ internal class DataDivisionParser(
             }
             lastNon88 = node
         }
-        return disambiguateFillers(roots.map(Node::toIr))
-    }
-
-    private fun disambiguateFillers(items: List<DataItemIr>): List<DataItemIr> {
-        val used = items.mapTo(mutableSetOf()) { it.name }
-        var counter = 1
-        return items.map { item ->
-            val kids = if (item.children.isEmpty()) {
-                item.children
-            } else {
-                disambiguateFillers(item.children)
-            }
-            val needsSynthetic = item.name == "FILLER" && (
-                item.isGroup || item.occurs != null || item.redefines != null || kids.isNotEmpty()
-            )
-            if (needsSynthetic) {
-                while ("FILLER-$counter" in used) counter++
-                val synth = "FILLER-${counter++}"
-                used.add(synth)
-                item.copy(name = synth, isAnonymous = true, children = kids)
-            } else if (kids !== item.children) {
-                item.copy(children = kids)
-            } else {
-                item
-            }
-        }
+        return roots.map(Node::toIr)
     }
 
     companion object {
-        private val DATA_CLAUSE_KEYWORDS = setOf(
-            "PIC", "PICTURE", "USAGE", "DISPLAY", "COMP", "COMP-3", "COMP-4",
-            "COMPUTATIONAL", "COMPUTATIONAL-3", "COMPUTATIONAL-4", "INDEX",
-            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "INDEXED",
+        private val USAGE_WORDS = mapOf(
+            "DISPLAY" to UsageIr.DISPLAY,
+            "COMP" to UsageIr.COMP,
+            "COMP-4" to UsageIr.COMP,
+            "BINARY" to UsageIr.COMP,
+            "COMPUTATIONAL" to UsageIr.COMP,
+            "COMPUTATIONAL-4" to UsageIr.COMP,
+            "COMP-3" to UsageIr.COMP_3,
+            "PACKED-DECIMAL" to UsageIr.COMP_3,
+            "COMPUTATIONAL-3" to UsageIr.COMP_3,
+            "INDEX" to UsageIr.INDEX,
+        )
+
+        private val DATA_CLAUSE_KEYWORDS = USAGE_WORDS.keys + setOf(
+            "PIC", "PICTURE", "USAGE", "REDEFINES", "OCCURS", "INDEXED",
             "SYNC", "SYNCHRONIZED", "JUST", "JUSTIFIED", "SIGN", "LEADING", "TRAILING",
             "VALUE", "VALUES", "BLANK",
         )

@@ -21,7 +21,7 @@ internal class ArithmeticStatementParser(
 
     fun parseAdd(): StatementIr {
         scanner.consume("ADD")
-        if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
+        if (scanner.tryConsumeAny("CORRESPONDING", "CORR")) {
             return parseCorresponding(ArithVerbIr.ADD, "TO", "END-ADD")
         }
         val sources = mutableListOf<ExprIr>()
@@ -49,7 +49,7 @@ internal class ArithmeticStatementParser(
 
     fun parseSubtract(): StatementIr {
         scanner.consume("SUBTRACT")
-        if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
+        if (scanner.tryConsumeAny("CORRESPONDING", "CORR")) {
             return parseCorresponding(ArithVerbIr.SUBTRACT, "FROM", "END-SUBTRACT")
         }
         val sources = mutableListOf<ExprIr>()

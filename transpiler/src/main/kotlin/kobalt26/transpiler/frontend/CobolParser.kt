@@ -99,7 +99,6 @@ class CobolParser(
         var status: FieldRefIr? = null
 
         while (!scanner.eof && !scanner.isSymbol(".")) {
-            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             when {
                 scanner.tryConsume("ASSIGN") -> {
                     scanner.tryConsume("TO")

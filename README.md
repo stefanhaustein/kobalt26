@@ -164,21 +164,26 @@ verified against `cobc -std=ibm`.
   REDEFINES, level-88 conditions (cond88 supporting SET ... TO TRUE and value ranges), fixed-size
   1-based multi-dimensional OCCURS with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE
   SECTION, and CobolEncoding for both EBCDIC and ASCII.
+
 - **Control flow** (runtime): Ordered paragraph methods registered via `registerProcedure()`
   (chunked automatically for large programs) with implicit fall-through, PERFORM, PERFORM ... THRU,
   PERFORM ... TIMES/UNTIL/VARYING (including inline PERFORM), GO TO, CALL ... USING (by reference,
   with persistent WORKING-STORAGE), GOBACK, and STOP RUN.
+
 - **Operations** (runtime): MOVE (elementary and group), INITIALIZE, ADD, SUBTRACT, MULTIPLY,
   DIVIDE (GIVING, REMAINDER, multi-operand/multi-target, ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR),
   COMPUTE, reference modification (slice), STRING, UNSTRING, INSPECT (TALLYING/REPLACING/
   CONVERTING), SEARCH, encoding-aware comparisons, IF/ELSE, EVALUATE (via Kotlin when), and
   DISPLAY.
+
 - **Sequential file I/O** (runtime): CobolFileSystem (LocalCobolFileSystem and
   InMemoryCobolFileSystem), SEQUENTIAL (fixed-length records) and LINE SEQUENTIAL files, multiple
   01-level FD records, FILE STATUS, OPEN (INPUT/OUTPUT/EXTEND), READ, WRITE, and CLOSE.
+
 - **Transpiler** (transpiler): COBOL-to-Kotlin source generator using
   [parsek](https://github.com/kobjects/parsek) behind an internal IR with qualified field and
   subscript resolution, fixed-format column-7 continuation handling, and copybook generation.
+
 - **Verification** (runtime and e2e): Unit tests in runtime covering EBCDIC/ASCII layouts,
   collating order, file I/O, edited pictures, and string/table ops; 7 differential tests in e2e
   transpiling COBOL fixtures and comparing against `cobc -std=ibm`; plus an opt-in NIST CCVS85

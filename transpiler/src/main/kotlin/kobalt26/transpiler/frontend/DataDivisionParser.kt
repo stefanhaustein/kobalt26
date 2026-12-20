@@ -163,7 +163,6 @@ internal class DataDivisionParser(
         val indexedBy = mutableListOf<String>()
 
         while (!scanner.eof && !scanner.isSymbol(".")) {
-            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
             when {
                 scanner.tryConsume("PIC") || scanner.tryConsume("PICTURE") -> {
                     scanner.tryConsume("IS")
@@ -224,7 +223,6 @@ internal class DataDivisionParser(
                         && scanner.current.text !in DATA_CLAUSE_KEYWORDS
                     ) {
                         indexedBy.add(scanner.consume(CobolTokenType.WORD).text)
-                        scanner.tryConsume(",")
                     }
                 }
                 scanner.tryConsume("VALUE") || scanner.tryConsume("VALUES") -> {
@@ -332,7 +330,6 @@ internal class DataDivisionParser(
             } else {
                 entries.add(ConditionEntryIr.Single(first))
             }
-            scanner.tryConsume(",")
         }
         return ValueSpecIr.ConditionValues(entries)
     }

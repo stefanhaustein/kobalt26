@@ -5,6 +5,9 @@ class SymbolResolver(private val program: CobolProgramIr) {
     private val mutableConditions = mutableSetOf<List<String>>()
 
     init {
+        for (fd in program.fileDescs) {
+            indexItem(fd.recordItem, emptyList())
+        }
         for (item in program.dataItems) {
             indexItem(item, emptyList())
         }
@@ -25,10 +28,14 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     fun resolve(): CobolProgramIr {
+        val resolvedSelects = program.fileSelects.map { sel ->
+            sel.copy(fileStatus = sel.fileStatus?.let(::resolveRef))
+        }
         val resolvedParagraphs = program.paragraphs.map { para ->
             para.copy(statements = para.statements.map(::resolveStatement))
         }
         return program.copy(
+            fileSelects = resolvedSelects,
             paragraphs = resolvedParagraphs,
             mutableConditions = mutableConditions.toSet(),
         )
@@ -151,6 +158,28 @@ class SymbolResolver(private val program: CobolProgramIr) {
                 )
             },
             until = stmt.until?.let(::resolveExpr),
+        )
+        is StatementIr.InlinePerform -> stmt.copy(
+            varying = stmt.varying?.let { v ->
+                v.copy(
+                    variable = resolveRef(v.variable),
+                    from = resolveExpr(v.from),
+                    by = resolveExpr(v.by),
+                    until = resolveExpr(v.until),
+                )
+            },
+            until = stmt.until?.let(::resolveExpr),
+            body = stmt.body.map(::resolveStatement),
+        )
+        is StatementIr.Open, is StatementIr.Close -> stmt
+        is StatementIr.Read -> stmt.copy(
+            into = stmt.into?.let(::resolveRef),
+            atEnd = stmt.atEnd.map(::resolveStatement),
+            notAtEnd = stmt.notAtEnd.map(::resolveStatement),
+        )
+        is StatementIr.Write -> stmt.copy(
+            record = resolveRef(stmt.record),
+            from = stmt.from?.let(::resolveExpr),
         )
         is StatementIr.Call -> stmt.copy(usingArgs = stmt.usingArgs.map(::resolveRef))
         is StatementIr.GoTo, StatementIr.Exit, StatementIr.GoBack, StatementIr.StopRun -> stmt

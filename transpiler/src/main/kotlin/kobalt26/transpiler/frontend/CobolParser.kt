@@ -6,6 +6,10 @@ import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.FileDescIr
+import kobalt26.transpiler.ir.FileOrgIr
+import kobalt26.transpiler.ir.FileSelectIr
+import kobalt26.transpiler.ir.OpenModeIr
 import kobalt26.transpiler.ir.ParagraphIr
 import kobalt26.transpiler.ir.StatementIr
 import kobalt26.transpiler.ir.SymbolResolver
@@ -38,10 +42,15 @@ class CobolParser(
 
     fun parseProgram(): CobolProgramIr {
         val programId = parseIdentificationDivision()
-        val (workingStorage, linkageSection) = if (isWord("DATA")) {
+        val fileSelects = if (isWord("ENVIRONMENT")) {
+            parseEnvironmentDivision()
+        } else {
+            emptyList()
+        }
+        val (fileDescs, workingStorage, linkageSection) = if (isWord("DATA")) {
             parseDataDivision()
         } else {
-            emptyList<DataItemIr>() to emptyList()
+            Triple(emptyList<FileDescIr>(), emptyList<DataItemIr>(), emptyList<DataItemIr>())
         }
         val (usingParams, paragraphs) = if (isWord("PROCEDURE")) {
             parseProcedureDivision()
@@ -50,6 +59,8 @@ class CobolParser(
         }
         val raw = CobolProgramIr(
             programId = programId,
+            fileSelects = fileSelects,
+            fileDescs = fileDescs,
             dataItems = workingStorage,
             linkageItems = linkageSection,
             usingParams = usingParams,
@@ -82,46 +93,149 @@ class CobolParser(
         while (!scanner.eof && !isWord("DATA") && !isWord("ENVIRONMENT") && !isWord("PROCEDURE")) {
             scanner.consume()
         }
-        if (isWord("ENVIRONMENT")) {
-            while (!scanner.eof && !isWord("DATA") && !isWord("PROCEDURE")) {
-                scanner.consume()
-            }
-        }
         return id
     }
 
-    private fun parseDataDivision(): Pair<List<DataItemIr>, List<DataItemIr>> {
+    private fun parseEnvironmentDivision(): List<FileSelectIr> {
+        scanner.consume("ENVIRONMENT")
+        scanner.consume("DIVISION")
+        scanner.consume(".")
+        val selects = mutableListOf<FileSelectIr>()
+        while (!scanner.eof && !isWord("DATA") && !isWord("PROCEDURE")) {
+            when {
+                isWord("INPUT-OUTPUT") -> {
+                    scanner.consume("INPUT-OUTPUT")
+                    scanner.consume("SECTION")
+                    scanner.consume(".")
+                }
+                isWord("FILE-CONTROL") -> {
+                    scanner.consume("FILE-CONTROL")
+                    scanner.consume(".")
+                }
+                isWord("SELECT") -> {
+                    selects.add(parseSelectClause())
+                }
+                else -> scanner.consume()
+            }
+        }
+        return selects
+    }
+
+    private fun parseSelectClause(): FileSelectIr {
+        scanner.consume("SELECT")
+        val fileName = scanner.consume(CobolTokenType.WORD).text
+        var assignTo = fileName
+        var org = FileOrgIr.SEQUENTIAL
+        var status: FieldRefIr? = null
+
+        while (!scanner.eof && !isSymbol(".")) {
+            when {
+                scanner.tryConsume("ASSIGN") -> {
+                    scanner.tryConsume("TO")
+                    val tok = scanner.consume()
+                    assignTo = if (tok.type == CobolTokenType.STRING) unquote(tok.text) else tok.text
+                }
+                scanner.tryConsume("ORGANIZATION") -> {
+                    scanner.tryConsume("IS")
+                    if (scanner.tryConsume("LINE")) {
+                        scanner.consume("SEQUENTIAL")
+                        org = FileOrgIr.LINE_SEQUENTIAL
+                    } else {
+                        scanner.consume("SEQUENTIAL")
+                        org = FileOrgIr.SEQUENTIAL
+                    }
+                }
+                scanner.tryConsume("LINE") -> {
+                    scanner.consume("SEQUENTIAL")
+                    org = FileOrgIr.LINE_SEQUENTIAL
+                }
+                scanner.tryConsume("FILE") || isWord("STATUS") -> {
+                    scanner.consume("STATUS")
+                    scanner.tryConsume("IS")
+                    status = parseFieldRef()
+                }
+                else -> scanner.consume()
+            }
+        }
+        scanner.consume(".")
+        return FileSelectIr(fileName, assignTo, org, status)
+    }
+
+    private fun parseDataDivision(): Triple<List<FileDescIr>, List<DataItemIr>, List<DataItemIr>> {
         scanner.consume("DATA")
         scanner.consume("DIVISION")
         scanner.consume(".")
 
+        val fileDescs = mutableListOf<FileDescIr>()
         val workingStorageFlat = mutableListOf<DataItemIr>()
         val linkageFlat = mutableListOf<DataItemIr>()
-        var inLinkage = false
+
+        var section = "WS"
+        var currentFdName: String? = null
+        var currentFdFlat = mutableListOf<DataItemIr>()
+
+        fun flushFd() {
+            val fdName = currentFdName ?: return
+            val built = buildDataHierarchy(currentFdFlat)
+            if (built.isNotEmpty()) {
+                fileDescs.add(FileDescIr(fdName, built.first()))
+            }
+            currentFdName = null
+            currentFdFlat = mutableListOf()
+        }
 
         while (!scanner.eof && !isWord("PROCEDURE")) {
+            if (isWord("FILE") && scanner.lookAhead(1).text == "SECTION") {
+                flushFd()
+                scanner.consume("FILE")
+                scanner.consume("SECTION")
+                scanner.consume(".")
+                section = "FILE"
+                continue
+            }
             if (isWord("WORKING-STORAGE")) {
+                flushFd()
                 scanner.consume("WORKING-STORAGE")
                 scanner.consume("SECTION")
                 scanner.consume(".")
-                inLinkage = false
+                section = "WS"
                 continue
             }
             if (isWord("LINKAGE")) {
+                flushFd()
                 scanner.consume("LINKAGE")
                 scanner.consume("SECTION")
                 scanner.consume(".")
-                inLinkage = true
+                section = "LINKAGE"
                 continue
             }
-            val target = if (inLinkage) linkageFlat else workingStorageFlat
+            if (section == "FILE" && isWord("FD")) {
+                flushFd()
+                scanner.consume("FD")
+                currentFdName = scanner.consume(CobolTokenType.WORD).text
+                while (!scanner.eof && !isSymbol(".")) {
+                    scanner.consume()
+                }
+                scanner.consume(".")
+                continue
+            }
+            val target = when (section) {
+                "FILE" -> currentFdFlat
+                "LINKAGE" -> linkageFlat
+                else -> workingStorageFlat
+            }
             if (scanner.tryConsume("COPY")) {
                 target.addAll(parseCopyStatement())
                 continue
             }
             target.add(parseDataItem())
         }
-        return buildDataHierarchy(workingStorageFlat) to buildDataHierarchy(linkageFlat)
+        flushFd()
+        return Triple(
+            fileDescs,
+            buildDataHierarchy(workingStorageFlat),
+            buildDataHierarchy(linkageFlat),
+        )
     }
 
     private fun parseCopyStatement(): List<DataItemIr> {
@@ -419,6 +533,10 @@ class CobolParser(
             "IF" -> parseIf()
             "EVALUATE" -> parseEvaluate()
             "PERFORM" -> parsePerform()
+            "OPEN" -> parseOpen()
+            "READ" -> parseRead()
+            "WRITE" -> parseWrite()
+            "CLOSE" -> parseClose()
             "GO" -> parseGoTo()
             "CALL" -> parseCall()
             "DISPLAY" -> parseDisplay()
@@ -624,8 +742,27 @@ class CobolParser(
         return StatementIr.Evaluate(subject, branches, otherBranch)
     }
 
-    private fun parsePerform(): StatementIr.Perform {
+    private fun parsePerform(): StatementIr {
         scanner.consume("PERFORM")
+        if (isWord("UNTIL") || isWord("VARYING")) {
+            var varying: VaryingIr? = null
+            var until: ExprIr? = null
+            if (scanner.tryConsume("VARYING")) {
+                val variable = parseFieldRef()
+                scanner.consume("FROM")
+                val from = parseAtomExpr()
+                scanner.consume("BY")
+                val by = parseAtomExpr()
+                scanner.consume("UNTIL")
+                val cond = parseExpr()
+                varying = VaryingIr(variable, from, by, cond)
+            } else if (scanner.tryConsume("UNTIL")) {
+                until = parseExpr()
+            }
+            val body = parseStatementsUntil("END-PERFORM")
+            scanner.consume("END-PERFORM")
+            return StatementIr.InlinePerform(varying = varying, until = until, body = body)
+        }
         val target = scanner.consume(CobolTokenType.WORD).text
         val thru = if (scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH")) {
             scanner.consume(CobolTokenType.WORD).text
@@ -647,6 +784,72 @@ class CobolParser(
             until = parseExpr()
         }
         return StatementIr.Perform(target, thru, varying, until)
+    }
+
+    private fun parseOpen(): StatementIr.Open {
+        scanner.consume("OPEN")
+        val entries = mutableListOf<Pair<OpenModeIr, List<String>>>()
+        while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+            val mode = when {
+                scanner.tryConsume("INPUT") -> OpenModeIr.INPUT
+                scanner.tryConsume("OUTPUT") -> OpenModeIr.OUTPUT
+                scanner.tryConsume("EXTEND") -> OpenModeIr.EXTEND
+                else -> throw scanner.exception("Expected INPUT, OUTPUT, or EXTEND in OPEN")
+            }
+            val names = mutableListOf<String>()
+            while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()
+                && !isWord("INPUT") && !isWord("OUTPUT") && !isWord("EXTEND")
+            ) {
+                names.add(scanner.consume(CobolTokenType.WORD).text)
+            }
+            entries.add(mode to names)
+        }
+        return StatementIr.Open(entries)
+    }
+
+    private fun parseRead(): StatementIr.Read {
+        scanner.consume("READ")
+        val fileName = scanner.consume(CobolTokenType.WORD).text
+        scanner.tryConsume("NEXT")
+        scanner.tryConsume("RECORD")
+        val into = if (scanner.tryConsume("INTO")) parseFieldRef() else null
+        var atEnd = emptyList<StatementIr>()
+        var notAtEnd = emptyList<StatementIr>()
+        while (!scanner.eof && !isSymbol(".")) {
+            if (isWord("AT") || isWord("END")) {
+                scanner.tryConsume("AT")
+                if (scanner.tryConsume("END")) {
+                    atEnd = parseStatementsUntil("NOT", "END-READ")
+                    continue
+                }
+            }
+            if (isWord("NOT")) {
+                scanner.consume("NOT")
+                scanner.tryConsume("AT")
+                scanner.consume("END")
+                notAtEnd = parseStatementsUntil("END-READ")
+                continue
+            }
+            break
+        }
+        scanner.tryConsume("END-READ")
+        return StatementIr.Read(fileName, into, atEnd, notAtEnd)
+    }
+
+    private fun parseWrite(): StatementIr.Write {
+        scanner.consume("WRITE")
+        val record = parseFieldRef()
+        val from = if (scanner.tryConsume("FROM")) parseAtomExpr() else null
+        return StatementIr.Write(record, from)
+    }
+
+    private fun parseClose(): StatementIr.Close {
+        scanner.consume("CLOSE")
+        val names = mutableListOf<String>()
+        while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+            names.add(scanner.consume(CobolTokenType.WORD).text)
+        }
+        return StatementIr.Close(names)
     }
 
     private fun parseGoTo(): StatementIr.GoTo {
@@ -784,7 +987,9 @@ class CobolParser(
         private val STATEMENT_KEYWORDS = setOf(
             "MOVE", "ADD", "SUBTRACT", "MULTIPLY", "DIVIDE", "INITIALIZE", "COMPUTE", "SET",
             "IF", "ELSE", "END-IF",
-            "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "GO", "CALL", "END-CALL",
+            "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "END-PERFORM",
+            "OPEN", "READ", "WRITE", "CLOSE", "END-READ",
+            "GO", "CALL", "END-CALL",
             "DISPLAY", "EXIT", "GOBACK", "STOP",
             "END-ADD", "END-SUBTRACT", "END-MULTIPLY", "END-DIVIDE", "END-COMPUTE",
         )

@@ -13,5 +13,9 @@
 ## Writing & Documentation
 
 - **Keep inline formatting minimal.** Bold lead-ins on bullet lists are fine, but avoid inline bold in prose or numbered steps. Use backticks sparingly (only where needed to distinguish a literal or identifier, not on every keyword, flag, or term), and skip bolded code, arrows, em-dashes, and italic parentheticals.
-- **Use plain, understated wording.** Cut filler adjectives and self-praising qualifiers ("clean", "semantically faithful", "lossless, collision-free"). State what something does instead of pitching benefits it "enables".
+- **Keep the tone humble and understated.** Write matter-of-factly, without hype or defensiveness. Cut filler adjectives and self-praising qualifiers ("clean", "semantically faithful", "lossless, collision-free"), note trade-offs and limitations openly, and state what something does instead of pitching benefits it "enables".
 - **Do not over-promise.** Avoid absolutes ("exact", "100%", "bit-for-bit", "zero ...") unless strictly true and verified. Clearly distinguish what is implemented from goals or design ideas.
+
+## Tooling & Verification
+
+- **Avoid per-edit shell checks.** Do not run ad-hoc shell commands (such as `awk`) after individual edits to check formatting or line length. Prefer IntelliJ MCP tools (`search_regex` for line-length checks like `^.{101,}$`, or `reformat_file` for Kotlin formatting), and batch build/test verification into a single `./gradlew check` at the end of a change.

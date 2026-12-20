@@ -11,6 +11,11 @@ import kobalt26.runtime.data.PicSpec
 import kobalt26.runtime.data.Usage
 import kobalt26.runtime.data.toConditionMatcher
 import kobalt26.runtime.encoding.CobolEncoding
+import kobalt26.runtime.io.CobolFile
+import kobalt26.runtime.io.CobolFileSystem
+import kobalt26.runtime.io.FileOrganization
+import kobalt26.runtime.io.LocalCobolFileSystem
+import kobalt26.runtime.io.OpenMode
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.properties.ReadOnlyProperty
@@ -35,9 +40,12 @@ private object GoBackSignal : Throwable(null, null, false, false) {
 abstract class CobolProgram(
     val encoding: CobolEncoding = CobolEncoding.ASCII_IBM,
     private val output: Appendable = System.out,
+    val fileSystem: CobolFileSystem = LocalCobolFileSystem(),
 ) {
     private val topLevelRecords = mutableListOf<TopLevelRecord>()
     private val linkageRecords = mutableListOf<CobolItem>()
+    private val files = mutableListOf<CobolFile<*>>()
+    private val recordToFile = mutableMapOf<CobolItem, CobolFile<*>>()
     private val paragraphs = mutableListOf<Paragraph>()
     private val calledPrograms = mutableMapOf<Any, CobolProgram>()
     private var initialized = false
@@ -165,6 +173,38 @@ abstract class CobolProgram(
 
     protected open fun linkageParams(): List<CobolItem> = linkageRecords
 
+    // --- File section delegates ---
+
+    protected fun <R : CobolItem> cobolFile(
+        assignTo: String,
+        record: R,
+        organization: FileOrganization = FileOrganization.SEQUENTIAL,
+        fileStatus: (() -> CobolField)? = null,
+    ): FileDelegateProvider<R> = FileDelegateProvider(assignTo, record, organization, fileStatus)
+
+    inner class FileDelegateProvider<R : CobolItem>(
+        private val assignTo: String,
+        private val record: R,
+        private val organization: FileOrganization,
+        private val fileStatus: (() -> CobolField)?,
+    ) {
+        operator fun provideDelegate(
+            thisRef: Any?,
+            property: KProperty<*>,
+        ): ReadOnlyProperty<Any?, CobolFile<R>> {
+            val file = CobolFile(
+                name = property.name,
+                assignTo = assignTo,
+                record = record,
+                organization = organization,
+                fileStatusProvider = fileStatus,
+            )
+            files.add(file)
+            recordToFile[record] = file
+            return ReadOnlyProperty { _, _ -> file }
+        }
+    }
+
     // --- Procedure division delegates ---
 
     protected fun paragraph(
@@ -268,11 +308,27 @@ abstract class CobolProgram(
         callee.invokeSubprogram(*args)
     }
 
+    protected fun <T : CobolProgram> callSubprogramWithFs(
+        key: Any,
+        factory: (CobolEncoding, Appendable, CobolFileSystem) -> T,
+        vararg args: CobolItem,
+    ) {
+        val callee = calledPrograms.getOrPut(key) { factory(encoding, output, fileSystem) }
+        callee.invokeSubprogram(*args)
+    }
+
     protected inline fun <reified T : CobolProgram> call(
         noinline factory: (CobolEncoding, Appendable) -> T,
         vararg args: CobolItem,
     ) {
         callSubprogram(T::class, factory, *args)
+    }
+
+    protected inline fun <reified T : CobolProgram> call(
+        noinline factory: (CobolEncoding, Appendable, CobolFileSystem) -> T,
+        vararg args: CobolItem,
+    ) {
+        callSubprogramWithFs(T::class, factory, *args)
     }
 
     private fun executeRange(startIndex: Int, thruIndex: Int) {
@@ -670,6 +726,96 @@ abstract class CobolProgram(
         expression: () -> BigDecimal,
     ) {
         target.assignDecimal(expression(), rounded, onSizeError)
+    }
+
+    protected operator fun Int.plus(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this.toLong()).add(other.decimal())
+
+    protected operator fun Int.minus(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this.toLong()).subtract(other.decimal())
+
+    protected operator fun Int.times(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this.toLong()).multiply(other.decimal())
+
+    protected operator fun Int.div(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this.toLong()).divide(other.decimal(), 18, RoundingMode.HALF_UP)
+
+    protected operator fun Double.plus(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this).add(other.decimal())
+
+    protected operator fun Double.minus(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this).subtract(other.decimal())
+
+    protected operator fun Double.times(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this).multiply(other.decimal())
+
+    protected operator fun Double.div(other: CobolField): BigDecimal =
+        BigDecimal.valueOf(this).divide(other.decimal(), 18, RoundingMode.HALF_UP)
+
+    protected operator fun BigDecimal.plus(other: CobolField): BigDecimal =
+        this.add(other.decimal())
+
+    protected operator fun BigDecimal.minus(other: CobolField): BigDecimal =
+        this.subtract(other.decimal())
+
+    protected operator fun BigDecimal.times(other: CobolField): BigDecimal =
+        this.multiply(other.decimal())
+
+    protected operator fun BigDecimal.div(other: CobolField): BigDecimal =
+        this.divide(other.decimal(), 18, RoundingMode.HALF_UP)
+
+    protected operator fun CobolField.unaryMinus(): BigDecimal = this.decimal().negate()
+    protected operator fun CobolField.unaryPlus(): BigDecimal = this.decimal()
+
+    // --- Sequential file I/O verbs ---
+
+    protected fun openInput(vararg targetFiles: CobolFile<*>) {
+        for (f in targetFiles) f.open(OpenMode.INPUT, fileSystem)
+    }
+
+    protected fun openOutput(vararg targetFiles: CobolFile<*>) {
+        for (f in targetFiles) f.open(OpenMode.OUTPUT, fileSystem)
+    }
+
+    protected fun openExtend(vararg targetFiles: CobolFile<*>) {
+        for (f in targetFiles) f.open(OpenMode.EXTEND, fileSystem)
+    }
+
+    protected fun read(
+        file: CobolFile<*>,
+        into: CobolItem? = null,
+        atEnd: (() -> Unit)? = null,
+        notAtEnd: (() -> Unit)? = null,
+    ) {
+        val ok = file.readRecord(encoding)
+        if (ok) {
+            if (into != null) {
+                move(file.record, to = into)
+            }
+            notAtEnd?.invoke()
+        } else {
+            atEnd?.invoke()
+        }
+    }
+
+    protected fun write(record: CobolItem, from: CobolItem? = null) {
+        val file = recordToFile[record]
+            ?: throw IllegalStateException("No FD file registered for record '${record.cobolName}'")
+        if (from != null) {
+            move(from, to = record)
+        }
+        file.writeRecord(encoding)
+    }
+
+    protected fun write(record: CobolItem, from: String) {
+        val file = recordToFile[record]
+            ?: throw IllegalStateException("No FD file registered for record '${record.cobolName}'")
+        move(from, to = record)
+        file.writeRecord(encoding)
+    }
+
+    protected fun close(vararg targetFiles: CobolFile<*>) {
+        for (f in targetFiles) f.close()
     }
 
     // --- Output ---

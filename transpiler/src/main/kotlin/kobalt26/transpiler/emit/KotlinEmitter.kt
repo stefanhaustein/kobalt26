@@ -5,6 +5,8 @@ import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.FileOrgIr
+import kobalt26.transpiler.ir.OpenModeIr
 import kobalt26.transpiler.ir.ParagraphIr
 import kobalt26.transpiler.ir.StatementIr
 import kobalt26.transpiler.ir.UsageIr
@@ -37,9 +39,29 @@ class KotlinEmitter(
         line("class $className(")
         line("    encoding: CobolEncoding = CobolEncoding.ASCII_IBM,")
         line("    output: Appendable = System.out,")
-        line(") : CobolProgram(encoding, output) {")
+        line("    fileSystem: CobolFileSystem = LocalCobolFileSystem(),")
+        line(") : CobolProgram(encoding, output, fileSystem) {")
         line()
 
+        val selectByFile = program.fileSelects.associateBy { it.fileName }
+        for (fd in program.fileDescs) {
+            emitDataItem(fd.recordItem, emptyList(), program.mutableConditions, indent = 1, isLinkage = false)
+            val sel = selectByFile[fd.fileName]
+                ?: error("FD '${fd.fileName}' has no matching SELECT clause")
+            val fileProp = IdentifierMapper.toKotlinIdentifier(fd.fileName)
+            val recProp = IdentifierMapper.toKotlinIdentifier(fd.recordItem.name)
+            val org = when (sel.organization) {
+                FileOrgIr.SEQUENTIAL -> "FileOrganization.SEQUENTIAL"
+                FileOrgIr.LINE_SEQUENTIAL -> "FileOrganization.LINE_SEQUENTIAL"
+            }
+            val statusPart = sel.fileStatus?.let { ", fileStatus = { ${renderFieldRef(it)} }" } ?: ""
+            line(
+                "    val $fileProp by cobolFile(" +
+                    "assignTo = \"${escapeString(sel.assignTo)}\", " +
+                    "record = $recProp, " +
+                    "organization = $org$statusPart)"
+            )
+        }
         for (item in program.dataItems) {
             emitDataItem(item, emptyList(), program.mutableConditions, indent = 1, isLinkage = false)
         }
@@ -53,7 +75,7 @@ class KotlinEmitter(
             line()
             line("    override fun linkageParams(): List<CobolItem> = listOf($refs)")
         }
-        if ((program.dataItems.isNotEmpty() || program.linkageItems.isNotEmpty())
+        if ((program.fileDescs.isNotEmpty() || program.dataItems.isNotEmpty() || program.linkageItems.isNotEmpty())
             && program.paragraphs.isNotEmpty()
         ) {
             line()
@@ -85,6 +107,9 @@ class KotlinEmitter(
         line("import kobalt26.runtime.data.ZEROS")
         if (includeProgramImports) {
             line("import kobalt26.runtime.encoding.CobolEncoding")
+            line("import kobalt26.runtime.io.CobolFileSystem")
+            line("import kobalt26.runtime.io.FileOrganization")
+            line("import kobalt26.runtime.io.LocalCobolFileSystem")
             line("import kobalt26.runtime.proc.CobolProgram")
         }
         line("import java.math.BigDecimal")
@@ -360,6 +385,67 @@ class KotlinEmitter(
                     }
                     else -> line("${pad}perform($target$thruPart)")
                 }
+            }
+            is StatementIr.InlinePerform -> {
+                if (stmt.varying != null) {
+                    val v = stmt.varying
+                    line("${pad}performVarying(")
+                    line("$pad    variable = ${renderFieldRef(v.variable)},")
+                    line("$pad    from = ${renderExpr(v.from)},")
+                    line("$pad    by = ${renderExpr(v.by)},")
+                    line("$pad    until = { ${renderExpr(v.until)} },")
+                    line("$pad) {")
+                    for (s in stmt.body) emitStatement(s, indent + 1)
+                    line("$pad}")
+                } else {
+                    val untilExpr = stmt.until?.let(::renderExpr) ?: "true"
+                    line("${pad}performUntil(until = { $untilExpr }) {")
+                    for (s in stmt.body) emitStatement(s, indent + 1)
+                    line("$pad}")
+                }
+            }
+            is StatementIr.Open -> {
+                for ((mode, names) in stmt.entries) {
+                    val fn = when (mode) {
+                        OpenModeIr.INPUT -> "openInput"
+                        OpenModeIr.OUTPUT -> "openOutput"
+                        OpenModeIr.EXTEND -> "openExtend"
+                    }
+                    val refs = names.joinToString(", ") { IdentifierMapper.toKotlinIdentifier(it) }
+                    line("$pad$fn($refs)")
+                }
+            }
+            is StatementIr.Read -> {
+                val fileRef = IdentifierMapper.toKotlinIdentifier(stmt.fileName)
+                val intoPart = stmt.into?.let { ", into = ${renderFieldRef(it)}" } ?: ""
+                if (stmt.atEnd.isEmpty() && stmt.notAtEnd.isEmpty()) {
+                    line("${pad}read($fileRef$intoPart)")
+                } else {
+                    line("${pad}read(")
+                    line("$pad    $fileRef$intoPart,")
+                    if (stmt.atEnd.isNotEmpty()) {
+                        line("$pad    atEnd = {")
+                        for (s in stmt.atEnd) emitStatement(s, indent + 2)
+                        line("$pad    },")
+                    }
+                    if (stmt.notAtEnd.isNotEmpty()) {
+                        line("$pad    notAtEnd = {")
+                        for (s in stmt.notAtEnd) emitStatement(s, indent + 2)
+                        line("$pad    },")
+                    }
+                    line("$pad)")
+                }
+            }
+            is StatementIr.Write -> {
+                val recRef = renderFieldRef(stmt.record)
+                val fromPart = stmt.from?.let { ", from = ${renderExpr(it)}" } ?: ""
+                line("${pad}write($recRef$fromPart)")
+            }
+            is StatementIr.Close -> {
+                val refs = stmt.fileNames.joinToString(", ") {
+                    IdentifierMapper.toKotlinIdentifier(it)
+                }
+                line("${pad}close($refs)")
             }
             is StatementIr.GoTo -> {
                 line("${pad}goTo(${IdentifierMapper.toKotlinIdentifier(stmt.target)})")

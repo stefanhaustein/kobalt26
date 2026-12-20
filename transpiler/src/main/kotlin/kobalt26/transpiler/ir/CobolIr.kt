@@ -6,6 +6,29 @@ enum class UsageIr {
     COMP_3,
 }
 
+enum class FileOrgIr {
+    SEQUENTIAL,
+    LINE_SEQUENTIAL,
+}
+
+enum class OpenModeIr {
+    INPUT,
+    OUTPUT,
+    EXTEND,
+}
+
+data class FileSelectIr(
+    val fileName: String,
+    val assignTo: String,
+    val organization: FileOrgIr = FileOrgIr.SEQUENTIAL,
+    val fileStatus: FieldRefIr? = null,
+)
+
+data class FileDescIr(
+    val fileName: String,
+    val recordItem: DataItemIr,
+)
+
 sealed interface ValueSpecIr {
     data class StringLiteral(val text: String) : ValueSpecIr
     data class NumberLiteral(val text: String) : ValueSpecIr
@@ -121,6 +144,23 @@ sealed interface StatementIr {
         val varying: VaryingIr? = null,
         val until: ExprIr? = null,
     ) : StatementIr
+    data class InlinePerform(
+        val varying: VaryingIr? = null,
+        val until: ExprIr? = null,
+        val body: List<StatementIr>,
+    ) : StatementIr
+    data class Open(val entries: List<Pair<OpenModeIr, List<String>>>) : StatementIr
+    data class Read(
+        val fileName: String,
+        val into: FieldRefIr? = null,
+        val atEnd: List<StatementIr> = emptyList(),
+        val notAtEnd: List<StatementIr> = emptyList(),
+    ) : StatementIr
+    data class Write(
+        val record: FieldRefIr,
+        val from: ExprIr? = null,
+    ) : StatementIr
+    data class Close(val fileNames: List<String>) : StatementIr
     data class GoTo(val target: String) : StatementIr
     data class Call(
         val programName: String,
@@ -139,6 +179,8 @@ data class ParagraphIr(
 
 data class CobolProgramIr(
     val programId: String,
+    val fileSelects: List<FileSelectIr> = emptyList(),
+    val fileDescs: List<FileDescIr> = emptyList(),
     val dataItems: List<DataItemIr>,
     val linkageItems: List<DataItemIr> = emptyList(),
     val usingParams: List<String> = emptyList(),

@@ -178,10 +178,13 @@ class KotlinEmitter(
     }
 
     private fun emitProcedureRegistration(entries: List<ParagraphEntry>) {
-        fun regLine(entry: ParagraphEntry): String = if (entry.isDuplicate) {
-            "        paragraph(::${entry.fnName}, name = \"${entry.para.name}\")"
-        } else {
-            "        paragraph(::${entry.fnName})"
+        fun regLine(entry: ParagraphEntry): String {
+            val fn = if (entry.para.isSection) "section" else "paragraph"
+            return if (entry.isDuplicate) {
+                "        $fn(::${entry.fnName}, name = \"${entry.para.name}\")"
+            } else {
+                "        $fn(::${entry.fnName})"
+            }
         }
         val chunkSize = 80
         if (entries.size <= chunkSize) {

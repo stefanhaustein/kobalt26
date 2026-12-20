@@ -254,4 +254,45 @@ class EditedPicAndVerbsTest {
         DeEditAndVaryProg().run()
         assertEquals("-123.45|-42.987600|3|40\n", out.toString())
     }
+
+    @Test
+    fun notOnSizeErrorFractionalCommaAndSectionPerform() {
+        val out = StringBuilder()
+
+        class ThreeFixesProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val NUM by pic("99", value = 90)
+            val OK_FLAG by pic("X", value = "N")
+            val FRAC by pic(".9999/99999,99999,99")
+            val ACC by pic("99", value = 0)
+
+            override fun registerProcedure() {
+                section(::MAIN_SEC)
+                paragraph(::MAIN)
+                section(::WORK_SEC)
+                paragraph(::STEP_1)
+                paragraph(::STEP_2)
+                section(::END_SEC)
+                paragraph(::FINISH)
+            }
+
+            fun MAIN_SEC() {}
+
+            fun MAIN() {
+                add(20, to = NUM, notOnSizeError = { move("Y", to = OK_FLAG) })
+                move(BigDecimal(".0000926535897932"), to = FRAC)
+                perform(::WORK_SEC)
+                display(NUM, "|", OK_FLAG, "|", FRAC, "|", ACC)
+                stopRun()
+            }
+
+            fun WORK_SEC() {}
+            fun STEP_1() { add(3, to = ACC) }
+            fun STEP_2() { add(4, to = ACC) }
+            fun END_SEC() {}
+            fun FINISH() { add(10, to = ACC) }
+        }
+
+        ThreeFixesProg().run()
+        assertEquals("90|N|.0000/92653,58979,32|07\n", out.toString())
+    }
 }

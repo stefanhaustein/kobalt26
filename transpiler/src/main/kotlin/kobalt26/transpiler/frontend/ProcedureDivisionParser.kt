@@ -41,7 +41,7 @@ internal class ProcedureDivisionParser(
                     scanner.consume()
                 }
                 scanner.consume(".")
-                paragraphs.add(ParagraphIr(secName, parseParagraphBody()))
+                paragraphs.add(ParagraphIr(secName, parseParagraphBody(), isSection = true))
                 continue
             }
             if (!isParagraphHeader()) {

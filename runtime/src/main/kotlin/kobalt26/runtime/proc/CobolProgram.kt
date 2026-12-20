@@ -35,6 +35,7 @@ class Paragraph internal constructor(
     val index: Int,
     val name: String,
     internal val body: () -> Unit,
+    val isSection: Boolean = false,
 )
 
 data class ArithTarget(
@@ -271,11 +272,22 @@ abstract class CobolProgram(
 
     protected open fun registerProcedure() {}
 
-    protected fun paragraph(fn: KFunction0<Unit>, name: String? = null): Paragraph {
+    protected fun section(fn: KFunction0<Unit>, name: String? = null): Paragraph =
+        registerEntry(fn, name, isSection = true)
+
+    protected fun paragraph(fn: KFunction0<Unit>, name: String? = null): Paragraph =
+        registerEntry(fn, name, isSection = false)
+
+    private fun registerEntry(
+        fn: KFunction0<Unit>,
+        name: String?,
+        isSection: Boolean,
+    ): Paragraph {
         val para = Paragraph(
             index = paragraphs.size,
             name = name ?: fn.name,
             body = { fn.invoke() },
+            isSection = isSection,
         )
         paragraphs.add(para)
         paragraphsByRef[fn] = para
@@ -288,6 +300,16 @@ abstract class CobolProgram(
         paragraphsByRef[fn] ?: throw IllegalStateException(
             "Paragraph '${fn.name}' is not registered in registerProcedure()"
         )
+
+    private fun resolveThruIndex(fn: KFunction0<Unit>): Int {
+        val para = resolveParagraph(fn)
+        if (!para.isSection) return para.index
+        var end = para.index
+        while (end + 1 < paragraphs.size && !paragraphs[end + 1].isSection) {
+            end++
+        }
+        return end
+    }
 
     // --- Lifecycle and execution ---
 
@@ -405,7 +427,7 @@ abstract class CobolProgram(
     protected fun perform(target: KFunction0<Unit>, thru: KFunction0<Unit> = target) {
         executeRange(
             startIndex = resolveParagraph(target).index,
-            thruIndex = resolveParagraph(thru).index,
+            thruIndex = resolveThruIndex(thru),
         )
     }
 
@@ -415,7 +437,7 @@ abstract class CobolProgram(
         times: Int,
     ) {
         val start = resolveParagraph(target).index
-        val end = resolveParagraph(thru).index
+        val end = resolveThruIndex(thru)
         repeat(times) {
             executeRange(startIndex = start, thruIndex = end)
         }
@@ -472,7 +494,7 @@ abstract class CobolProgram(
         until: () -> Boolean,
     ) {
         val start = resolveParagraph(target).index
-        val end = resolveParagraph(thru).index
+        val end = resolveThruIndex(thru)
         performUntil(testAfter = testAfter, until = until) {
             executeRange(startIndex = start, thruIndex = end)
         }
@@ -504,7 +526,7 @@ abstract class CobolProgram(
         until: () -> Boolean,
     ) {
         val start = resolveParagraph(target).index
-        val end = resolveParagraph(thru).index
+        val end = resolveThruIndex(thru)
         val clause = VaryingClause({ variable }, { from }, { by }, until)
         executePerformVarying(listOf(clause), testAfter) {
             executeRange(startIndex = start, thruIndex = end)
@@ -521,7 +543,7 @@ abstract class CobolProgram(
         until: () -> Boolean,
     ) {
         val start = resolveParagraph(target).index
-        val end = resolveParagraph(thru).index
+        val end = resolveThruIndex(thru)
         val clause = VaryingClause({ variable }, { from }, { by }, until)
         executePerformVarying(listOf(clause), testAfter) {
             executeRange(startIndex = start, thruIndex = end)
@@ -538,7 +560,7 @@ abstract class CobolProgram(
         until: () -> Boolean,
     ) {
         val start = resolveParagraph(target).index
-        val end = resolveParagraph(thru).index
+        val end = resolveThruIndex(thru)
         val clause = VaryingClause(variable, from, by, until)
         executePerformVarying(listOf(clause), testAfter) {
             executeRange(startIndex = start, thruIndex = end)
@@ -587,7 +609,7 @@ abstract class CobolProgram(
         testAfter: Boolean = false,
     ) {
         val start = resolveParagraph(target).index
-        val end = resolveParagraph(thru).index
+        val end = resolveThruIndex(thru)
         executePerformVarying(clauses, testAfter) {
             executeRange(startIndex = start, thruIndex = end)
         }

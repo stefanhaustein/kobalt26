@@ -29,7 +29,12 @@ internal object CobolArithmetic {
         onSizeError: (() -> Unit)?,
         notOnSizeError: (() -> Unit)?,
     ) {
-        val hadError = target.assignDecimal(value, rounded, onSizeError)
+        val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
+            { onSizeError?.invoke() }
+        } else {
+            null
+        }
+        val hadError = target.assignDecimal(value, rounded, trapError)
         if (!hadError) {
             notOnSizeError?.invoke()
         }

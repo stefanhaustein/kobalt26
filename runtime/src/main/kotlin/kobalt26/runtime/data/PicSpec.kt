@@ -181,6 +181,7 @@ data class PicSpec(
             when (tok.kind) {
                 EditTokenKind.IMPLIED_V -> {
                     inFraction = true
+                    significant = true
                 }
                 EditTokenKind.DECIMAL_POINT -> {
                     if (!significant && floatSignChar != null && !floatPlaced) {
@@ -188,6 +189,7 @@ data class PicSpec(
                     }
                     out[outPos++] = '.'
                     inFraction = true
+                    significant = true
                 }
                 EditTokenKind.DIGIT_9 -> {
                     if (!inFraction) {

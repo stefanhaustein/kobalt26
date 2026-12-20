@@ -335,6 +335,7 @@ sealed interface StatementIr {
 data class ParagraphIr(
     val name: String,
     val statements: List<StatementIr>,
+    val isSection: Boolean = false,
 )
 
 data class CobolProgramIr(

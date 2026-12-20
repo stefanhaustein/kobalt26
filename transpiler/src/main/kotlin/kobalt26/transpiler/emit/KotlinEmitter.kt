@@ -15,12 +15,12 @@ class KotlinEmitter(
     private val packageName: String,
     private val classNameOverride: String? = null,
 ) {
-    private val bodySb = StringBuilder()
+    private val body = CodeWriter()
     private val imports = sortedSetOf<String>()
     private val hoistedClasses = mutableListOf<String>()
     private val usedClassNames = mutableSetOf<String>()
     private var rootClassName: String = ""
-    private val stmtEmitter = StatementEmitter(::line, ::useImport)
+    private val stmtEmitter = StatementEmitter(body, ::useImport)
 
     fun emitCopybook(item: DataItemIr): String {
         reset()
@@ -29,13 +29,14 @@ class KotlinEmitter(
         usedClassNames.add(className)
 
         useImport("kobalt26.runtime.data.CobolGroup")
-        line("class $className : CobolGroup() {")
-        for (child in item.children) {
-            emitDataItem(
-                child, listOf(item.name), emptySet(), indent = 1, isLinkage = false, depth = 1,
-            )
+        body.block("class $className : CobolGroup() {") {
+            for (child in item.children) {
+                emitDataItem(
+                    body, child, listOf(item.name), emptySet(),
+                    isLinkage = false, depth = 1,
+                )
+            }
         }
-        line("}")
         return assembleOutput()
     }
 
@@ -52,19 +53,26 @@ class KotlinEmitter(
 
         val encodingExpr = program.programCollatingAlphabet?.let(::renderAlphabetEncoding)
             ?: "encoding"
-        line("class $className(")
-        line("    encoding: CobolEncoding = CobolEncoding.ASCII_IBM,")
-        line("    output: Appendable = System.out,")
-        line("    fileSystem: CobolFileSystem = LocalCobolFileSystem(),")
-        line(") : CobolProgram($encodingExpr, output, fileSystem) {")
-        line()
+        body.line("class $className(")
+        body.indented {
+            body.line("encoding: CobolEncoding = CobolEncoding.ASCII_IBM,")
+            body.line("output: Appendable = System.out,")
+            body.line("fileSystem: CobolFileSystem = LocalCobolFileSystem(),")
+        }
+        body.block(") : CobolProgram($encodingExpr, output, fileSystem) {") {
+            body.line()
+            emitProgramBody(program)
+        }
+        return assembleOutput()
+    }
 
+    private fun emitProgramBody(program: CobolProgramIr) {
         val selectByFile = program.fileSelects.associateBy { it.fileName }
         for (fd in program.fileDescs) {
             for (rec in fd.recordItems) {
                 emitDataItem(
-                    rec, emptyList(), program.mutableConditions,
-                    indent = 1, isLinkage = false, depth = 0,
+                    body, rec, emptyList(), program.mutableConditions,
+                    isLinkage = false, depth = 0,
                 )
             }
             val sel = selectByFile[fd.fileName]
@@ -86,8 +94,8 @@ class KotlinEmitter(
             } else {
                 ""
             }
-            line(
-                "    val $fileProp by cobolFile(" +
+            body.line(
+                "val $fileProp by cobolFile(" +
                     "assignTo = \"${escapeKotlinString(sel.assignTo)}\", " +
                     "record = $recProp, " +
                     "organization = $org$statusPart$altPart)"
@@ -95,45 +103,43 @@ class KotlinEmitter(
         }
         for (item in program.dataItems) {
             emitDataItem(
-                item, emptyList(), program.mutableConditions,
-                indent = 1, isLinkage = false, depth = 0,
+                body, item, emptyList(), program.mutableConditions,
+                isLinkage = false, depth = 0,
             )
         }
         for (item in program.linkageItems) {
             emitDataItem(
-                item, emptyList(), program.mutableConditions,
-                indent = 1, isLinkage = true, depth = 0,
+                body, item, emptyList(), program.mutableConditions,
+                isLinkage = true, depth = 0,
             )
         }
         for (idxName in program.indices) {
             val idxProp = IdentifierMapper.toKotlinIdentifier(idxName)
-            line("    val $idxProp by cobolIndex()")
+            body.line("val $idxProp by cobolIndex()")
         }
         if (program.usingParams.isNotEmpty()) {
             useImport("kobalt26.runtime.data.CobolItem")
             val refs = program.usingParams.joinToString(", ") {
                 IdentifierMapper.toKotlinIdentifier(it)
             }
-            line()
-            line("    override fun linkageParams(): List<CobolItem> = listOf($refs)")
+            body.line()
+            body.line("override fun linkageParams(): List<CobolItem> = listOf($refs)")
         }
         val hasData = program.fileDescs.isNotEmpty()
             || program.dataItems.isNotEmpty()
             || program.linkageItems.isNotEmpty()
         if (hasData && program.paragraphs.isNotEmpty()) {
-            line()
+            body.line()
         }
         val paraEntries = disambiguateParagraphs(program.paragraphs)
         if (paraEntries.isNotEmpty()) {
             emitProcedureRegistration(paraEntries)
-            line()
+            body.line()
         }
         for ((idx, entry) in paraEntries.withIndex()) {
-            if (idx > 0) line()
-            stmtEmitter.emitParagraph(entry.para, indent = 1, fnName = entry.fnName)
+            if (idx > 0) body.line()
+            stmtEmitter.emitParagraph(entry.para, fnName = entry.fnName)
         }
-        line("}")
-        return assembleOutput()
     }
 
     private data class ParagraphEntry(
@@ -153,7 +159,7 @@ class KotlinEmitter(
     }
 
     private fun reset() {
-        bodySb.clear()
+        body.clear()
         imports.clear()
         hoistedClasses.clear()
         usedClassNames.clear()
@@ -175,7 +181,7 @@ class KotlinEmitter(
         if (imports.isNotEmpty()) {
             out.append('\n')
         }
-        out.append(bodySb)
+        out.append(body)
         for (hoisted in hoistedClasses) {
             out.append('\n').append(hoisted)
         }
@@ -186,32 +192,26 @@ class KotlinEmitter(
         fun regLine(entry: ParagraphEntry): String {
             val fn = if (entry.para.isSection) "section" else "paragraph"
             return if (entry.isDuplicate) {
-                "        $fn(::${entry.fnName}, name = \"${entry.para.name}\")"
+                "$fn(::${entry.fnName}, name = \"${entry.para.name}\")"
             } else {
-                "        $fn(::${entry.fnName})"
+                "$fn(::${entry.fnName})"
             }
         }
         val chunkSize = 80
         if (entries.size <= chunkSize) {
-            line("    override fun registerProcedure() {")
-            for (entry in entries) {
-                line(regLine(entry))
+            body.block("override fun registerProcedure() {") {
+                for (entry in entries) body.line(regLine(entry))
             }
-            line("    }")
         } else {
             val chunks = entries.chunked(chunkSize)
-            line("    override fun registerProcedure() {")
-            for (i in chunks.indices) {
-                line("        registerProcedure$i()")
+            body.block("override fun registerProcedure() {") {
+                for (i in chunks.indices) body.line("registerProcedure$i()")
             }
-            line("    }")
             for ((i, chunk) in chunks.withIndex()) {
-                line()
-                line("    private fun registerProcedure$i() {")
-                for (entry in chunk) {
-                    line(regLine(entry))
+                body.line()
+                body.block("private fun registerProcedure$i() {") {
+                    for (entry in chunk) body.line(regLine(entry))
                 }
-                line("    }")
             }
         }
     }
@@ -224,20 +224,19 @@ class KotlinEmitter(
     }
 
     private fun emitDataItem(
+        out: CodeWriter,
         item: DataItemIr,
         ancestors: List<String>,
         mutableConditions: Set<List<String>>,
-        indent: Int,
         isLinkage: Boolean,
         depth: Int = 0,
     ) {
-        val pad = "    ".repeat(indent)
         if (item.name == "FILLER" && item.pic != null) {
             val args = buildPicArgs(
                 item.pic, item.usage, item.value, item.blankWhenZero, item.justifiedRight,
                 item.signMode,
             )
-            line("${pad}init { filler($args) }")
+            out.line("init { filler($args) }")
             return
         }
 
@@ -245,76 +244,14 @@ class KotlinEmitter(
         val path = ancestors + item.name
 
         if (item.isIndex) {
-            line("${pad}val $propName by cobolIndex()")
+            out.line("val $propName by cobolIndex()")
             return
         }
 
-        if (item.isGroup) {
-            val groupClass = if (item.copybookClass != null) {
-                item.copybookClass
-            } else if (depth >= 2) {
-                // Hoist deeply nested groups to top-level classes to keep .class filenames short
-                useImport("kobalt26.runtime.data.CobolGroup")
-                val hoistedName = allocateUniqueClassName(
-                    "${rootClassName}_${IdentifierMapper.toClassName(item.name)}"
-                )
-                val savedLength = bodySb.length
-                line("class $hoistedName : CobolGroup() {")
-                for (child in item.children) {
-                    if (child.isCondition) continue
-                    emitDataItem(
-                        child, path, mutableConditions,
-                        indent = 1, isLinkage = false, depth = depth + 1,
-                    )
-                }
-                line("}")
-                hoistedClasses.add(bodySb.substring(savedLength))
-                bodySb.setLength(savedLength)
-                hoistedName
-            } else {
-                useImport("kobalt26.runtime.data.CobolGroup")
-                val localName = IdentifierMapper.toClassName(item.name)
-                line("${pad}class $localName : CobolGroup() {")
-                for (child in item.children) {
-                    if (child.isCondition) continue
-                    emitDataItem(
-                        child, path, mutableConditions,
-                        indent = indent + 1, isLinkage = false, depth = depth + 1,
-                    )
-                }
-                line("$pad}")
-                localName
-            }
-            val delegate = when {
-                isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, ::$groupClass)"
-                isLinkage -> "linkageGroup(::$groupClass)"
-                item.redefines != null && item.occurs != null -> {
-                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
-                    "redefinesOccurs($target, ${item.occurs}, ::$groupClass)"
-                }
-                item.redefines != null -> {
-                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
-                    "redefines($target, ::$groupClass)"
-                }
-                item.occurs != null -> "occurs(${item.occurs}, ::$groupClass)"
-                else -> {
-                    val valPart = if (!isLinkage && item.value != null) {
-                        ", value = ${renderValue(item.value)}"
-                    } else {
-                        ""
-                    }
-                    "group(::$groupClass$valPart)"
-                }
-            }
-            line("${pad}val $propName by $delegate")
-            for (cond in item.children.filter { it.isCondition }) {
-                emitCondition88(
-                    cond, propName, ancestors, mutableConditions, indent,
-                    isTableTarget = item.occurs != null,
-                )
-            }
+        val targetArg = if (item.isGroup) {
+            "::${emitGroupClass(out, item, path, mutableConditions, depth)}"
         } else {
-            val args = buildPicArgs(
+            buildPicArgs(
                 requireNotNull(item.pic),
                 item.usage,
                 if (isLinkage) null else item.value,
@@ -322,39 +259,79 @@ class KotlinEmitter(
                 item.justifiedRight,
                 item.signMode,
             )
-            val delegate = when {
-                isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $args)"
-                isLinkage -> "linkagePic($args)"
-                item.redefines != null && item.occurs != null -> {
-                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
-                    "redefinesOccurs($target, ${item.occurs}, $args)"
-                }
-                item.redefines != null -> {
-                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
-                    "redefines($target, $args)"
-                }
-                item.occurs != null -> "occurs(${item.occurs}, $args)"
-                else -> "pic($args)"
-            }
-            line("${pad}val $propName by $delegate")
-            for (cond in item.children.filter { it.isCondition }) {
+        }
+        out.line("val $propName by ${buildDelegate(item, targetArg, isLinkage)}")
+        for (cond in item.children) {
+            if (cond.isCondition) {
                 emitCondition88(
-                    cond, propName, ancestors, mutableConditions, indent,
+                    out, cond, propName, ancestors, mutableConditions,
                     isTableTarget = item.occurs != null,
                 )
             }
         }
     }
 
+    private fun emitGroupClass(
+        out: CodeWriter,
+        item: DataItemIr,
+        path: List<String>,
+        mutableConditions: Set<List<String>>,
+        depth: Int,
+    ): String {
+        if (item.copybookClass != null) return item.copybookClass
+        useImport("kobalt26.runtime.data.CobolGroup")
+        val hoist = depth >= 2
+        val className = if (hoist) {
+            // Hoist deeply nested groups to top-level classes to keep .class filenames short
+            allocateUniqueClassName(
+                "${rootClassName}_${IdentifierMapper.toClassName(item.name)}"
+            )
+        } else {
+            IdentifierMapper.toClassName(item.name)
+        }
+        val targetOut = if (hoist) CodeWriter() else out
+        targetOut.block("class $className : CobolGroup() {") {
+            for (child in item.children) {
+                if (!child.isCondition) {
+                    emitDataItem(
+                        targetOut, child, path, mutableConditions,
+                        isLinkage = false, depth = depth + 1,
+                    )
+                }
+            }
+        }
+        if (hoist) hoistedClasses.add(targetOut.toString())
+        return className
+    }
+
+    private fun buildDelegate(item: DataItemIr, targetArg: String, isLinkage: Boolean): String =
+        when {
+            isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $targetArg)"
+            isLinkage -> if (item.isGroup) "linkageGroup($targetArg)" else "linkagePic($targetArg)"
+            item.redefines != null && item.occurs != null -> {
+                val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
+                "redefinesOccurs($target, ${item.occurs}, $targetArg)"
+            }
+            item.redefines != null -> {
+                val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
+                "redefines($target, $targetArg)"
+            }
+            item.occurs != null -> "occurs(${item.occurs}, $targetArg)"
+            item.isGroup -> {
+                val valPart = item.value?.let { ", value = ${renderValue(it)}" } ?: ""
+                "group($targetArg$valPart)"
+            }
+            else -> "pic($targetArg)"
+        }
+
     private fun emitCondition88(
+        out: CodeWriter,
         cond: DataItemIr,
         parentProp: String,
         ancestors: List<String>,
         mutableConditions: Set<List<String>>,
-        indent: Int,
         isTableTarget: Boolean = false,
     ) {
-        val pad = "    ".repeat(indent)
         val emitName = cond.kotlinName
         val condName = IdentifierMapper.toKotlinIdentifier(emitName)
         val condPath = ancestors + emitName
@@ -366,7 +343,7 @@ class KotlinEmitter(
                 is ConditionEntryIr.Range -> renderConditionRange(entry.from, entry.to)
             }
         }
-        line("$pad$kw $condName by cond88($parentProp, $renderedEntries)")
+        out.line("$kw $condName by cond88($parentProp, $renderedEntries)")
     }
 
     private fun renderConditionRange(from: ValueSpecIr, to: ValueSpecIr): String {
@@ -454,9 +431,5 @@ class KotlinEmitter(
         is AlphabetAtomIr.Literal -> "\"${escapeKotlinString(atom.text)}\""
         is AlphabetAtomIr.Ordinal -> atom.value.toString()
         is AlphabetAtomIr.Figurative -> stmtEmitter.renderFigurative(atom.name)
-    }
-
-    private fun line(text: String = "") {
-        bodySb.append(text).append('\n')
     }
 }

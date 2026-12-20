@@ -12,26 +12,25 @@ import kobalt26.transpiler.ir.StatementIr
 import kobalt26.transpiler.ir.VaryingIr
 
 internal class StatementEmitter(
-    private val line: (String) -> Unit,
+    private val out: CodeWriter,
     private val useImport: (String) -> Unit,
 ) {
     private var inSentenceBlock: Boolean = false
 
     fun emitParagraph(
         para: ParagraphIr,
-        indent: Int,
         fnName: String = IdentifierMapper.toKotlinIdentifier(para.name),
     ) {
-        val pad = "    ".repeat(indent)
-        line("${pad}fun $fnName() {")
-        for (stmt in para.statements) {
-            emitStatement(stmt, indent + 1)
+        out.block("fun $fnName() {") {
+            emitStatements(para.statements)
         }
-        line("$pad}")
     }
 
-    fun emitStatement(stmt: StatementIr, indent: Int) {
-        val pad = "    ".repeat(indent)
+    private fun emitStatements(stmts: List<StatementIr>) {
+        for (s in stmts) emitStatement(s)
+    }
+
+    fun emitStatement(stmt: StatementIr) {
         when (stmt) {
             is StatementIr.Move -> {
                 val src = renderExpr(stmt.source)
@@ -42,26 +41,26 @@ internal class StatementEmitter(
                     } else {
                         src
                     }
-                    line("${pad}move($srcArg, to = ${renderFieldRef(target)})")
+                    out.line("move($srcArg, to = ${renderFieldRef(target)})")
                 }
             }
             is StatementIr.MoveCorresponding -> {
                 for (pair in stmt.pairs) {
                     val src = renderFieldRef(pair.source)
                     val tgt = renderFieldRef(pair.target)
-                    line("${pad}move($src, to = $tgt)")
+                    out.line("move($src, to = $tgt)")
                 }
             }
-            is StatementIr.Arithmetic -> emitArithmetic(stmt, indent)
-            is StatementIr.ArithCorresponding -> emitCorrArith(stmt, indent)
+            is StatementIr.Arithmetic -> emitArithmetic(stmt)
+            is StatementIr.ArithCorresponding -> emitCorrArith(stmt)
             is StatementIr.Initialize -> {
                 val args = stmt.targets.joinToString(", ") { renderFieldRef(it) }
-                line("${pad}initialize($args)")
+                out.line("initialize($args)")
             }
-            is StatementIr.Compute -> emitCompute(stmt, indent)
+            is StatementIr.Compute -> emitCompute(stmt)
             is StatementIr.SetTrue -> {
                 for (t in stmt.targets) {
-                    line("$pad${renderFieldRef(t)} = true")
+                    out.line("${renderFieldRef(t)} = true")
                 }
             }
             is StatementIr.SetIndex -> {
@@ -72,29 +71,27 @@ internal class StatementEmitter(
                     "listOf(${stmt.indices.joinToString(", ") { renderFieldRef(it) }})"
                 }
                 when (stmt.mode) {
-                    "TO" -> line("${pad}setIndex($targetArg, to = $v)")
-                    "UP" -> line("${pad}setIndexUp($targetArg, by = $v)")
-                    "DOWN" -> line("${pad}setIndexDown($targetArg, by = $v)")
+                    "TO" -> out.line("setIndex($targetArg, to = $v)")
+                    "UP" -> out.line("setIndexUp($targetArg, by = $v)")
+                    "DOWN" -> out.line("setIndexDown($targetArg, by = $v)")
                 }
             }
-            is StatementIr.StringStmt -> emitString(stmt, indent)
-            is StatementIr.UnstringStmt -> emitUnstring(stmt, indent)
-            is StatementIr.InspectStmt -> emitInspect(stmt, indent)
-            is StatementIr.Search -> emitSearch(stmt, indent)
+            is StatementIr.StringStmt -> emitString(stmt)
+            is StatementIr.UnstringStmt -> emitUnstring(stmt)
+            is StatementIr.InspectStmt -> emitInspect(stmt)
+            is StatementIr.Search -> emitSearch(stmt)
             is StatementIr.If -> {
-                line("${pad}if (${renderExpr(stmt.condition)}) {")
-                for (s in stmt.thenBranch) emitStatement(s, indent + 1)
-                if (stmt.elseBranch.isEmpty()) {
-                    line("$pad}")
-                } else {
-                    line("$pad} else {")
-                    for (s in stmt.elseBranch) emitStatement(s, indent + 1)
-                    line("$pad}")
+                out.line("if (${renderExpr(stmt.condition)}) {")
+                out.indented { emitStatements(stmt.thenBranch) }
+                if (stmt.elseBranch.isNotEmpty()) {
+                    out.line("} else {")
+                    out.indented { emitStatements(stmt.elseBranch) }
                 }
+                out.line("}")
             }
-            is StatementIr.Evaluate -> emitEvaluate(stmt, indent)
-            is StatementIr.Perform -> emitPerform(stmt, indent)
-            is StatementIr.InlinePerform -> emitInlinePerform(stmt, indent)
+            is StatementIr.Evaluate -> emitEvaluate(stmt)
+            is StatementIr.Perform -> emitPerform(stmt)
+            is StatementIr.InlinePerform -> emitInlinePerform(stmt)
             is StatementIr.Open -> {
                 for ((mode, names) in stmt.entries) {
                     val fn = when (mode) {
@@ -103,42 +100,42 @@ internal class StatementEmitter(
                         OpenModeIr.EXTEND -> "openExtend"
                     }
                     val refs = names.joinToString(", ") { IdentifierMapper.toKotlinIdentifier(it) }
-                    line("$pad$fn($refs)")
+                    out.line("$fn($refs)")
                 }
             }
-            is StatementIr.Read -> emitRead(stmt, indent)
+            is StatementIr.Read -> emitRead(stmt)
             is StatementIr.Write -> {
                 val recRef = renderFieldRef(stmt.record)
                 val fromPart = stmt.from?.let { ", from = ${renderExpr(it)}" } ?: ""
-                line("${pad}write($recRef$fromPart)")
+                out.line("write($recRef$fromPart)")
             }
             is StatementIr.Close -> {
                 val refs = stmt.fileNames.joinToString(", ") {
                     IdentifierMapper.toKotlinIdentifier(it)
                 }
-                line("${pad}close($refs)")
+                out.line("close($refs)")
             }
             is StatementIr.GoTo -> {
-                line("${pad}goTo(::${IdentifierMapper.toKotlinIdentifier(stmt.target)})")
+                out.line("goTo(::${IdentifierMapper.toKotlinIdentifier(stmt.target)})")
             }
             is StatementIr.GoToDepending -> {
-                line("${pad}when (${renderFieldRef(stmt.selector)}.intValue()) {")
-                stmt.targets.forEachIndexed { idx, target ->
-                    val targetRef = "::${IdentifierMapper.toKotlinIdentifier(target)}"
-                    line("$pad    ${idx + 1} -> goTo($targetRef)")
+                out.block("when (${renderFieldRef(stmt.selector)}.intValue()) {") {
+                    stmt.targets.forEachIndexed { idx, target ->
+                        val targetRef = "::${IdentifierMapper.toKotlinIdentifier(target)}"
+                        out.line("${idx + 1} -> goTo($targetRef)")
+                    }
                 }
-                line("$pad}")
             }
             is StatementIr.SentenceBlock -> {
-                line("${pad}run sentence@{")
-                val prev = inSentenceBlock
-                inSentenceBlock = true
-                for (s in stmt.statements) emitStatement(s, indent + 1)
-                inSentenceBlock = prev
-                line("$pad}")
+                out.block("run sentence@{") {
+                    val prev = inSentenceBlock
+                    inSentenceBlock = true
+                    emitStatements(stmt.statements)
+                    inSentenceBlock = prev
+                }
             }
             is StatementIr.NextSentence -> {
-                if (inSentenceBlock) line("${pad}return@sentence")
+                if (inSentenceBlock) out.line("return@sentence")
             }
             is StatementIr.Continue -> {}
             is StatementIr.Call -> {
@@ -149,15 +146,15 @@ internal class StatementEmitter(
                         add(renderFieldRef(arg))
                     }
                 }
-                line("${pad}call(${args.joinToString(", ")})")
+                out.line("call(${args.joinToString(", ")})")
             }
             is StatementIr.Display -> {
                 val args = stmt.items.joinToString(", ") { renderExpr(it) }
-                line("${pad}display($args)")
+                out.line("display($args)")
             }
-            StatementIr.Exit -> line("${pad}exit()")
-            StatementIr.GoBack -> line("${pad}goback()")
-            StatementIr.StopRun -> line("${pad}stopRun()")
+            StatementIr.Exit -> out.line("exit()")
+            StatementIr.GoBack -> out.line("goback()")
+            StatementIr.StopRun -> out.line("stopRun()")
         }
     }
 
@@ -169,25 +166,18 @@ internal class StatementEmitter(
         ArithVerbIr.DIVIDE_BY -> "divideBy" to "by"
     }
 
-    private fun emitCorrArith(stmt: StatementIr.ArithCorresponding, indent: Int) {
+    private fun emitCorrArith(stmt: StatementIr.ArithCorresponding) {
         val (verb, targetParam) = verbMeta(stmt.verb)
-        val pad = "    ".repeat(indent)
         val onErr = stmt.sizeError.on
         val notOnErr = stmt.sizeError.notOn
         when {
-            stmt.pairs.isEmpty() -> {
-                for (s in notOnErr) emitStatement(s, indent)
-            }
+            stmt.pairs.isEmpty() -> emitStatements(notOnErr)
             stmt.sizeError.isEmpty -> {
                 for (pair in stmt.pairs) {
                     val src = renderFieldRef(pair.source)
                     val tgt = renderFieldRef(pair.target)
                     emitCallWithSizeError(
-                        verb,
-                        listOf(src, "$targetParam = $tgt"),
-                        stmt.rounded,
-                        HandlerPairIr(),
-                        indent,
+                        verb, listOf(src, "$targetParam = $tgt"), stmt.rounded, HandlerPairIr(),
                     )
                 }
             }
@@ -196,45 +186,38 @@ internal class StatementEmitter(
                 val src = renderFieldRef(pair.source)
                 val tgt = renderFieldRef(pair.target)
                 emitCallWithSizeError(
-                    verb,
-                    listOf(src, "$targetParam = $tgt"),
-                    stmt.rounded,
-                    stmt.sizeError,
-                    indent,
+                    verb, listOf(src, "$targetParam = $tgt"), stmt.rounded, stmt.sizeError,
                 )
             }
             else -> {
-                line("${pad}run {")
-                line("$pad    var sizeErr = false")
-                val roundedPart = if (stmt.rounded) ", rounded = true" else ""
-                for (pair in stmt.pairs) {
-                    val s = renderFieldRef(pair.source)
-                    val t = renderFieldRef(pair.target)
-                    val call = "$verb($s, $targetParam = $t$roundedPart, " +
-                        "onSizeError = { sizeErr = true })"
-                    line("$pad    $call")
+                out.block("run {") {
+                    out.line("var sizeErr = false")
+                    val roundedPart = if (stmt.rounded) ", rounded = true" else ""
+                    for (pair in stmt.pairs) {
+                        val s = renderFieldRef(pair.source)
+                        val t = renderFieldRef(pair.target)
+                        out.line(
+                            "$verb($s, $targetParam = $t$roundedPart, " +
+                                "onSizeError = { sizeErr = true })"
+                        )
+                    }
+                    when {
+                        onErr.isNotEmpty() && notOnErr.isNotEmpty() -> {
+                            out.line("if (sizeErr) {")
+                            out.indented { emitStatements(onErr) }
+                            out.line("} else {")
+                            out.indented { emitStatements(notOnErr) }
+                            out.line("}")
+                        }
+                        onErr.isNotEmpty() -> out.block("if (sizeErr) {") { emitStatements(onErr) }
+                        else -> out.block("if (!sizeErr) {") { emitStatements(notOnErr) }
+                    }
                 }
-                if (onErr.isNotEmpty() && notOnErr.isNotEmpty()) {
-                    line("$pad    if (sizeErr) {")
-                    for (s in onErr) emitStatement(s, indent + 2)
-                    line("$pad    } else {")
-                    for (s in notOnErr) emitStatement(s, indent + 2)
-                    line("$pad    }")
-                } else if (onErr.isNotEmpty()) {
-                    line("$pad    if (sizeErr) {")
-                    for (s in onErr) emitStatement(s, indent + 2)
-                    line("$pad    }")
-                } else {
-                    line("$pad    if (!sizeErr) {")
-                    for (s in notOnErr) emitStatement(s, indent + 2)
-                    line("$pad    }")
-                }
-                line("$pad}")
             }
         }
     }
 
-    private fun emitArithmetic(stmt: StatementIr.Arithmetic, indent: Int) {
+    private fun emitArithmetic(stmt: StatementIr.Arithmetic) {
         val (verb, targetParam) = verbMeta(stmt.verb)
         val multiSourceVerb = stmt.verb == ArithVerbIr.ADD || stmt.verb == ArithVerbIr.SUBTRACT
         val args: List<String>
@@ -299,11 +282,10 @@ internal class StatementEmitter(
             rounded = false
         }
 
-        emitCallWithSizeError(verb, args, rounded, stmt.sizeError, indent)
+        emitCallWithSizeError(verb, args, rounded, stmt.sizeError)
     }
 
-    private fun emitCompute(stmt: StatementIr.Compute, indent: Int) {
-        val pad = "    ".repeat(indent)
+    private fun emitCompute(stmt: StatementIr.Compute) {
         val baseArgs = if (stmt.targets.size == 1) {
             val t = stmt.targets.single()
             buildList {
@@ -316,51 +298,48 @@ internal class StatementEmitter(
         }
         val exprCode = renderExpr(stmt.expression)
         if (stmt.sizeError.isEmpty) {
-            line("${pad}compute(${baseArgs.joinToString(", ")}) { $exprCode }")
+            out.line("compute(${baseArgs.joinToString(", ")}) { $exprCode }")
         } else {
-            line("${pad}compute(")
-            for (a in baseArgs) line("$pad    $a,")
-            emitHandlerPair(stmt.sizeError, "onSizeError", "notOnSizeError", indent + 1)
-            line("$pad) { $exprCode }")
-        }
-    }
-
-    private fun emitString(stmt: StatementIr.StringStmt, indent: Int) {
-        val pad = "    ".repeat(indent)
-        useImport("kobalt26.runtime.ops.StringPart")
-        line("${pad}string(")
-        for (p in stmt.parts) {
-            val delim = p.delimitedBy?.let { ", delimitedBy = ${renderExpr(it)}" } ?: ""
-            line("$pad    StringPart(${renderExpr(p.value)}$delim),")
-        }
-        line("$pad    into = ${renderFieldRef(stmt.into)},")
-        stmt.pointer?.let { line("$pad    pointer = ${renderFieldRef(it)},") }
-        emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow", indent + 1)
-        line("$pad)")
-    }
-
-    private fun emitUnstring(stmt: StatementIr.UnstringStmt, indent: Int) {
-        val pad = "    ".repeat(indent)
-        line("${pad}unstring(")
-        line("$pad    source = ${renderExpr(stmt.source)},")
-        if (stmt.delimiters.isNotEmpty()) {
-            useImport("kobalt26.runtime.ops.UnstringDelimiter")
-            val delims = stmt.delimiters.joinToString(", ") { d ->
-                val allPart = if (d.all) ", all = true" else ""
-                "UnstringDelimiter(${renderExpr(d.value)}$allPart)"
+            out.block("compute(", ") { $exprCode }") {
+                for (a in baseArgs) out.line("$a,")
+                emitHandlerPair(stmt.sizeError, "onSizeError", "notOnSizeError")
             }
-            line("$pad    delimiters = listOf($delims),")
         }
-        val intoList = stmt.into.joinToString(", ") { renderFieldRef(it) }
-        line("$pad    into = listOf($intoList),")
-        stmt.pointer?.let { line("$pad    pointer = ${renderFieldRef(it)},") }
-        stmt.tallying?.let { line("$pad    tallying = ${renderFieldRef(it)},") }
-        emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow", indent + 1)
-        line("$pad)")
     }
 
-    private fun emitInspect(stmt: StatementIr.InspectStmt, indent: Int) {
-        val pad = "    ".repeat(indent)
+    private fun emitString(stmt: StatementIr.StringStmt) {
+        useImport("kobalt26.runtime.ops.StringPart")
+        out.block("string(", ")") {
+            for (p in stmt.parts) {
+                val delim = p.delimitedBy?.let { ", delimitedBy = ${renderExpr(it)}" } ?: ""
+                out.line("StringPart(${renderExpr(p.value)}$delim),")
+            }
+            out.line("into = ${renderFieldRef(stmt.into)},")
+            stmt.pointer?.let { out.line("pointer = ${renderFieldRef(it)},") }
+            emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow")
+        }
+    }
+
+    private fun emitUnstring(stmt: StatementIr.UnstringStmt) {
+        out.block("unstring(", ")") {
+            out.line("source = ${renderExpr(stmt.source)},")
+            if (stmt.delimiters.isNotEmpty()) {
+                useImport("kobalt26.runtime.ops.UnstringDelimiter")
+                val delims = stmt.delimiters.joinToString(", ") { d ->
+                    val allPart = if (d.all) ", all = true" else ""
+                    "UnstringDelimiter(${renderExpr(d.value)}$allPart)"
+                }
+                out.line("delimiters = listOf($delims),")
+            }
+            val intoList = stmt.into.joinToString(", ") { renderFieldRef(it) }
+            out.line("into = listOf($intoList),")
+            stmt.pointer?.let { out.line("pointer = ${renderFieldRef(it)},") }
+            stmt.tallying?.let { out.line("tallying = ${renderFieldRef(it)},") }
+            emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow")
+        }
+    }
+
+    private fun emitInspect(stmt: StatementIr.InspectStmt) {
         val target = renderFieldRef(stmt.target)
         for (t in stmt.tallying) {
             useImport("kobalt26.runtime.ops.InspectMode")
@@ -372,7 +351,7 @@ internal class StatementEmitter(
                 t.before?.let { add("before = ${renderExpr(it)}") }
                 t.after?.let { add("after = ${renderExpr(it)}") }
             }
-            line("${pad}inspectTallying(${parts.joinToString(", ")})")
+            out.line("inspectTallying(${parts.joinToString(", ")})")
         }
         for (r in stmt.replacing) {
             useImport("kobalt26.runtime.ops.InspectMode")
@@ -384,7 +363,7 @@ internal class StatementEmitter(
                 r.before?.let { add("before = ${renderExpr(it)}") }
                 r.after?.let { add("after = ${renderExpr(it)}") }
             }
-            line("${pad}inspectReplacing(${parts.joinToString(", ")})")
+            out.line("inspectReplacing(${parts.joinToString(", ")})")
         }
         stmt.converting?.let { c ->
             val parts = buildList {
@@ -394,134 +373,113 @@ internal class StatementEmitter(
                 c.before?.let { add("before = ${renderExpr(it)}") }
                 c.after?.let { add("after = ${renderExpr(it)}") }
             }
-            line("${pad}inspectConverting(${parts.joinToString(", ")})")
+            out.line("inspectConverting(${parts.joinToString(", ")})")
         }
     }
 
-    private fun emitSearch(stmt: StatementIr.Search, indent: Int) {
-        val pad = "    ".repeat(indent)
-        line("${pad}search(")
-        line("$pad    table = ${renderFieldRef(stmt.table)},")
-        line("$pad    index = ${renderFieldRef(requireNotNull(stmt.index))},")
-        if (stmt.varying != null) {
-            line("$pad    varying = ${renderFieldRef(stmt.varying)},")
-        }
-        if (stmt.atEnd.isNotEmpty()) {
-            line("$pad    atEnd = {")
-            for (s in stmt.atEnd) emitStatement(s, indent + 2)
-            line("$pad    },")
-        }
-        line("$pad    whenBranches = listOf(")
-        for (b in stmt.whenBranches) {
-            line("$pad        ({ ${renderExpr(b.match)} } to {")
-            for (s in b.body) emitStatement(s, indent + 3)
-            line("$pad        }),")
-        }
-        line("$pad    ),")
-        line("$pad)")
-    }
-
-    private fun emitEvaluate(stmt: StatementIr.Evaluate, indent: Int) {
-        val pad = "    ".repeat(indent)
-        val isEvalTrue = stmt.subject is ExprIr.Figurative && stmt.subject.name == "TRUE"
-        line("${pad}when {")
-        for (branch in stmt.branches) {
-            val cond = if (isEvalTrue) {
-                renderExpr(branch.match)
-            } else {
-                "${renderExpr(stmt.subject)}.isEqualTo(${renderExpr(branch.match)})"
+    private fun emitSearch(stmt: StatementIr.Search) {
+        out.block("search(", ")") {
+            out.line("table = ${renderFieldRef(stmt.table)},")
+            out.line("index = ${renderFieldRef(requireNotNull(stmt.index))},")
+            stmt.varying?.let { out.line("varying = ${renderFieldRef(it)},") }
+            if (stmt.atEnd.isNotEmpty()) {
+                out.block("atEnd = {", "},") { emitStatements(stmt.atEnd) }
             }
-            line("$pad    $cond -> {")
-            for (s in branch.body) emitStatement(s, indent + 2)
-            line("$pad    }")
+            out.block("whenBranches = listOf(", "),") {
+                for (b in stmt.whenBranches) {
+                    out.block("({ ${renderExpr(b.match)} } to {", "}),") {
+                        emitStatements(b.body)
+                    }
+                }
+            }
         }
-        if (stmt.otherBranch.isNotEmpty()) {
-            line("$pad    else -> {")
-            for (s in stmt.otherBranch) emitStatement(s, indent + 2)
-            line("$pad    }")
-        }
-        line("$pad}")
     }
 
-    private fun emitPerform(stmt: StatementIr.Perform, indent: Int) {
+    private fun emitEvaluate(stmt: StatementIr.Evaluate) {
+        val isEvalTrue = stmt.subject is ExprIr.Figurative && stmt.subject.name == "TRUE"
+        out.block("when {") {
+            for (branch in stmt.branches) {
+                val cond = if (isEvalTrue) {
+                    renderExpr(branch.match)
+                } else {
+                    "${renderExpr(stmt.subject)}.isEqualTo(${renderExpr(branch.match)})"
+                }
+                out.block("$cond -> {") { emitStatements(branch.body) }
+            }
+            if (stmt.otherBranch.isNotEmpty()) {
+                out.block("else -> {") { emitStatements(stmt.otherBranch) }
+            }
+        }
+    }
+
+    private fun emitPerform(stmt: StatementIr.Perform) {
         val target = "::${IdentifierMapper.toKotlinIdentifier(stmt.target)}"
         val thruPart = stmt.thru?.let {
             ", thru = ::${IdentifierMapper.toKotlinIdentifier(it)}"
         } ?: ""
-        emitPerformControl(
-            stmt.control,
-            targetArg = "$target$thruPart",
-            body = null,
-            indent = indent,
-        )
+        emitPerformControl(stmt.control, targetArg = "$target$thruPart", body = null)
     }
 
-    private fun emitInlinePerform(stmt: StatementIr.InlinePerform, indent: Int) {
-        emitPerformControl(stmt.control, targetArg = null, body = stmt.body, indent = indent)
+    private fun emitInlinePerform(stmt: StatementIr.InlinePerform) {
+        emitPerformControl(stmt.control, targetArg = null, body = stmt.body)
     }
 
     private fun emitPerformControl(
         ctrl: PerformControlIr,
         targetArg: String?,
         body: List<StatementIr>?,
-        indent: Int,
     ) {
-        val pad = "    ".repeat(indent)
-        fun closeCall() {
+        fun emitMultiArgCall(open: String, args: () -> Unit) {
+            out.line(open)
+            out.indented(args)
             if (body != null) {
-                line("$pad) {")
-                for (s in body) emitStatement(s, indent + 1)
-                line("$pad}")
+                out.block(") {") { emitStatements(body) }
             } else {
-                line("$pad)")
+                out.line(")")
             }
         }
         when {
             ctrl.varying.size == 1 -> {
                 val v = ctrl.varying.single()
                 val lazy = needsLazyVarying(v)
-                line("${pad}performVarying(")
-                if (targetArg != null) line("$pad    $targetArg,")
-                line("$pad    variable = ${wrapIfLazy(renderFieldRef(v.variable), lazy)},")
-                line("$pad    from = ${wrapIfLazy(renderExpr(v.from), lazy)},")
-                line("$pad    by = ${wrapIfLazy(renderExpr(v.by), lazy)},")
-                if (ctrl.testAfter) line("$pad    testAfter = true,")
-                line("$pad    until = { ${renderExpr(v.until)} },")
-                closeCall()
+                emitMultiArgCall("performVarying(") {
+                    if (targetArg != null) out.line("$targetArg,")
+                    out.line("variable = ${wrapIfLazy(renderFieldRef(v.variable), lazy)},")
+                    out.line("from = ${wrapIfLazy(renderExpr(v.from), lazy)},")
+                    out.line("by = ${wrapIfLazy(renderExpr(v.by), lazy)},")
+                    if (ctrl.testAfter) out.line("testAfter = true,")
+                    out.line("until = { ${renderExpr(v.until)} },")
+                }
             }
             ctrl.varying.size > 1 -> {
-                line("${pad}performVarying(")
-                if (targetArg != null) line("$pad    $targetArg,")
-                emitVaryingClauses(ctrl.varying, pad)
-                if (ctrl.testAfter) line("$pad    testAfter = true,")
-                closeCall()
+                emitMultiArgCall("performVarying(") {
+                    if (targetArg != null) out.line("$targetArg,")
+                    emitVaryingClauses(ctrl.varying)
+                    if (ctrl.testAfter) out.line("testAfter = true,")
+                }
             }
             ctrl.until != null -> {
                 val untilCode = renderExpr(ctrl.until)
                 if (body != null) {
                     val testAfterArg = if (ctrl.testAfter) "testAfter = true, " else ""
-                    line("${pad}performUntil(${testAfterArg}until = { $untilCode }) {")
-                    for (s in body) emitStatement(s, indent + 1)
-                    line("$pad}")
+                    out.block("performUntil(${testAfterArg}until = { $untilCode }) {") {
+                        emitStatements(body)
+                    }
                 } else {
                     val testAfterPart = if (ctrl.testAfter) ", testAfter = true" else ""
-                    line("${pad}performUntil($targetArg$testAfterPart, until = { $untilCode })")
+                    out.line("performUntil($targetArg$testAfterPart, until = { $untilCode })")
                 }
             }
             ctrl.times != null -> {
                 val timesCode = renderExpr(ctrl.times)
                 if (body != null) {
-                    line("${pad}performTimes($timesCode) {")
-                    for (s in body) emitStatement(s, indent + 1)
-                    line("$pad}")
+                    out.block("performTimes($timesCode) {") { emitStatements(body) }
                 } else {
-                    line("${pad}performTimes($targetArg, times = $timesCode)")
+                    out.line("performTimes($targetArg, times = $timesCode)")
                 }
             }
-            body != null -> {
-                for (s in body) emitStatement(s, indent)
-            }
-            else -> line("${pad}perform($targetArg)")
+            body != null -> emitStatements(body)
+            else -> out.line("perform($targetArg)")
         }
     }
 
@@ -538,31 +496,29 @@ internal class StatementEmitter(
 
     private fun wrapIfLazy(code: String, lazy: Boolean): String = if (lazy) "{ $code }" else code
 
-    private fun emitVaryingClauses(clauses: List<VaryingIr>, pad: String) {
-        line("$pad    clauses = listOf(")
-        for (v in clauses) {
-            val lazy = needsLazyVarying(v)
-            val vRef = wrapIfLazy(renderFieldRef(v.variable), lazy)
-            val vFrom = wrapIfLazy(renderExpr(v.from), lazy)
-            val vBy = wrapIfLazy(renderExpr(v.by), lazy)
-            val vUntil = renderExpr(v.until)
-            val clause = "varying($vRef, from = $vFrom, by = $vBy, until = { $vUntil }),"
-            line("$pad        $clause")
+    private fun emitVaryingClauses(clauses: List<VaryingIr>) {
+        out.block("clauses = listOf(", "),") {
+            for (v in clauses) {
+                val lazy = needsLazyVarying(v)
+                val vRef = wrapIfLazy(renderFieldRef(v.variable), lazy)
+                val vFrom = wrapIfLazy(renderExpr(v.from), lazy)
+                val vBy = wrapIfLazy(renderExpr(v.by), lazy)
+                val vUntil = renderExpr(v.until)
+                out.line("varying($vRef, from = $vFrom, by = $vBy, until = { $vUntil }),")
+            }
         }
-        line("$pad    ),")
     }
 
-    private fun emitRead(stmt: StatementIr.Read, indent: Int) {
-        val pad = "    ".repeat(indent)
+    private fun emitRead(stmt: StatementIr.Read) {
         val fileRef = IdentifierMapper.toKotlinIdentifier(stmt.fileName)
         val intoPart = stmt.into?.let { ", into = ${renderFieldRef(it)}" } ?: ""
         if (stmt.atEnd.isEmpty) {
-            line("${pad}read($fileRef$intoPart)")
+            out.line("read($fileRef$intoPart)")
         } else {
-            line("${pad}read(")
-            line("$pad    $fileRef$intoPart,")
-            emitHandlerPair(stmt.atEnd, "atEnd", "notAtEnd", indent + 1)
-            line("$pad)")
+            out.block("read(", ")") {
+                out.line("$fileRef$intoPart,")
+                emitHandlerPair(stmt.atEnd, "atEnd", "notAtEnd")
+            }
         }
     }
 
@@ -570,22 +526,12 @@ internal class StatementEmitter(
         if (t.rounded) "target(${renderFieldRef(t.ref)}, rounded = true)"
         else "target(${renderFieldRef(t.ref)})"
 
-    private fun emitHandlerPair(
-        handlers: HandlerPairIr,
-        onName: String,
-        notOnName: String,
-        indent: Int,
-    ) {
-        val pad = "    ".repeat(indent)
+    private fun emitHandlerPair(handlers: HandlerPairIr, onName: String, notOnName: String) {
         if (handlers.on.isNotEmpty()) {
-            line("$pad$onName = {")
-            for (s in handlers.on) emitStatement(s, indent + 1)
-            line("$pad},")
+            out.block("$onName = {", "},") { emitStatements(handlers.on) }
         }
         if (handlers.notOn.isNotEmpty()) {
-            line("$pad$notOnName = {")
-            for (s in handlers.notOn) emitStatement(s, indent + 1)
-            line("$pad},")
+            out.block("$notOnName = {", "},") { emitStatements(handlers.notOn) }
         }
     }
 
@@ -594,18 +540,16 @@ internal class StatementEmitter(
         baseArgs: List<String>,
         rounded: Boolean,
         sizeError: HandlerPairIr,
-        indent: Int,
     ) {
-        val pad = "    ".repeat(indent)
         val args = baseArgs.toMutableList()
         if (rounded) args.add("rounded = true")
         if (sizeError.isEmpty) {
-            line("$pad$verb(${args.joinToString(", ")})")
+            out.line("$verb(${args.joinToString(", ")})")
         } else {
-            line("$pad$verb(")
-            for (a in args) line("$pad    $a,")
-            emitHandlerPair(sizeError, "onSizeError", "notOnSizeError", indent + 1)
-            line("$pad)")
+            out.block("$verb(", ")") {
+                for (a in args) out.line("$a,")
+                emitHandlerPair(sizeError, "onSizeError", "notOnSizeError")
+            }
         }
     }
 

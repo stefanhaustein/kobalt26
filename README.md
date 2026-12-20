@@ -48,11 +48,18 @@ idiomatic style in migrated code.
 
 ```kotlin
 fun PROCESS_TX() {
-    if (!TX_VALID) goTo(::PROCESS_TX_EXIT)
+    if (!TX_VALID) {
+        goTo(::PROCESS_TX_EXIT)
+    }
     if (TX_CREDIT) {
-        add(TX_AMOUNT, to = WS_BALANCE, rounded = true, onSizeError = {
-            move("Y", to = WS_OVERFLOW)
-        })
+        add(
+            TX_AMOUNT,
+            to = WS_BALANCE,
+            rounded = true,
+            onSizeError = {
+                move("Y", to = WS_OVERFLOW)
+            },
+        )
     } else {
         subtract(TX_AMOUNT, from = WS_BALANCE)
     }
@@ -108,9 +115,6 @@ a property name at runtime, and migrated identifiers remain easy to spot during 
                10  TX-DATE      PIC 9(8).
                10  TX-AMOUNT    PIC S9(5)V99.
        01  WS-TOTAL             PIC S9(7)V99 COMP-3 VALUE 0.
-
-       PROCESS-TX.
-           ADD TX-AMOUNT TO WS-TOTAL.
 ```
 
 ```kotlin
@@ -118,27 +122,20 @@ class TxRecord : CobolGroup() {
     val REC_TYPE by pic("X(1)")
     val TX_DETAIL by cond88(REC_TYPE, "D")
     val RAW_PAYLOAD by pic("X(15)")
-
     class DetailData : CobolGroup() {
         val TX_DATE by pic("9(8)")
         val TX_AMOUNT by pic("S9(5)V99")
     }
     val DETAIL_DATA by redefines(RAW_PAYLOAD, ::DetailData)
 }
-
-class TxSummary : CobolProgram() {
-    val TX_RECORD by group(::TxRecord)
-    val WS_TOTAL by pic("S9(7)V99", usage = COMP_3, value = 0)
-
-    override fun registerProcedure() {
-        paragraph(::PROCESS_TX)
-    }
-
-    fun PROCESS_TX() {
-        add(TX_RECORD.DETAIL_DATA.TX_AMOUNT, to = WS_TOTAL)
-    }
-}
+val TX_RECORD by group(::TxRecord)
+val WS_TOTAL by pic("S9(7)V99", usage = COMP_3, value = 0)
 ```
+
+Procedure statements reference nested fields by qualified path (such as
+`TX_RECORD.DETAIL_DATA.TX_AMOUNT`). When `TX-RECORD` comes from a copybook (`COPY TX-RECORD.`),
+`TxRecord` is emitted as a standalone top-level class while the program keeps
+`val TX_RECORD by group(::TxRecord)`.
 
 ### Encoding and Collating
 

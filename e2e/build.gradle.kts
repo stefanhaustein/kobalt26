@@ -19,14 +19,14 @@ dependencies {
 val generateCobolSources by tasks.registering(JavaExec::class) {
     dependsOn(":transpiler:jar")
     classpath = transpilerRuntime
-    mainClass.set("kobalt26.transpiler.CobolTranspiler")
+    mainClass.set("org.kobjects.kobalt26.transpiler.CobolTranspiler")
     val inputDir = layout.projectDirectory.dir("src/test/resources")
     inputs.dir(inputDir)
     outputs.dir(generatedCobolDir)
     args(
         inputDir.asFile.absolutePath,
         generatedCobolDir.get().asFile.absolutePath,
-        "kobalt26.e2e.generated",
+        "org.kobjects.kobalt26.e2e.generated",
     )
 }
 
@@ -47,7 +47,7 @@ val runNistCorpus by tasks.registering(JavaExec::class) {
     description = "Downloads NIST COBOL-85 suite into build/nist and runs transpiler diagnostics."
     dependsOn("testClasses")
     classpath = sourceSets["test"].runtimeClasspath
-    mainClass.set("kobalt26.e2e.nist.NistCorpusRunner")
+    mainClass.set("org.kobjects.kobalt26.e2e.nist.NistCorpusRunner")
     args(
         layout.buildDirectory.dir("nist").get().asFile.absolutePath,
         project.findProperty("nistModule")?.toString() ?: "NC",

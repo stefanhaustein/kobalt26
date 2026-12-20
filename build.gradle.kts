@@ -3,7 +3,7 @@ plugins {
 }
 
 subprojects {
-    group = "kobalt26"
+    group = "org.kobjects.kobalt26"
     version = "0.1.0-SNAPSHOT"
 
     repositories {

@@ -5,6 +5,7 @@ package kobalt26.runtime
 import kobalt26.runtime.data.COMP_3
 import kobalt26.runtime.data.CobolGroup
 import kobalt26.runtime.data.ZEROS
+import kobalt26.runtime.data.allOf
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -161,5 +162,45 @@ class EditedPicAndVerbsTest {
 
         EdgeProg().run()
         assertEquals("[123][123]:0012:true:true\n", out.toString())
+    }
+
+    @Test
+    fun divideLazyRemainderAndAllLiteral() {
+        val out = StringBuilder()
+
+        class RemGroup : CobolGroup() {
+            val REM_TBL by occurs(20, "99")
+        }
+
+        class AlphaGroup : CobolGroup() {
+            val CELLS by occurs(20, "XX")
+        }
+
+        class AllAndRemProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val REMS by group(::RemGroup)
+            val QUOT by pic("99", value = 0)
+            val ALPHA by pic("X(8)", value = allOf("ABC"))
+            val GRP by group(::AlphaGroup)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                divide(6, into = 100, giving = QUOT, remainder = { REMS.REM_TBL[QUOT] })
+                move(allOf("XY"), to = GRP)
+                display(
+                    "Q=", QUOT,
+                    " R=", REMS.REM_TBL[16],
+                    " A=", ALPHA,
+                    " EQ=", ALPHA.isEqualTo(allOf("ABC")),
+                    " G=", GRP.CELLS[1], GRP.CELLS[20],
+                )
+                stopRun()
+            }
+        }
+
+        AllAndRemProg().run()
+        assertEquals("Q=16 R=04 A=ABCABCAB EQ=true G=XYXY\n", out.toString())
     }
 }

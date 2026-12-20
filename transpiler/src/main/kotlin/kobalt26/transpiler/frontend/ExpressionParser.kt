@@ -143,7 +143,10 @@ internal class ExpressionParser(
             }
             tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
                 scanner.consume()
-                parseAtomExpr()
+                when (val inner = parseAtomExpr()) {
+                    is ExprIr.StringLit -> ExprIr.AllLit(inner.text)
+                    else -> inner
+                }
             }
             tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
                 scanner.consume()

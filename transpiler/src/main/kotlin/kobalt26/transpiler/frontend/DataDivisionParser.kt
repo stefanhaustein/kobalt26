@@ -301,7 +301,10 @@ internal class DataDivisionParser(
             }
             tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
                 scanner.consume()
-                parseSingleValue()
+                when (val inner = parseSingleValue()) {
+                    is ValueSpecIr.StringLiteral -> ValueSpecIr.AllLiteral(inner.text)
+                    else -> inner
+                }
             }
             tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
                 scanner.consume()

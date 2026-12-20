@@ -151,7 +151,7 @@ internal object CobolArithmetic {
         dividend: BigDecimal,
         divisor: BigDecimal,
         giving: CobolField,
-        remainder: CobolField?,
+        remainder: (() -> CobolField)?,
         rounded: Boolean,
         onSizeError: (() -> Unit)?,
         notOnSizeError: (() -> Unit)?,
@@ -174,10 +174,11 @@ internal object CobolArithmetic {
         val qErr = giving.assignDecimal(rawQuotient, rounded, trapError)
         if (qErr) hadError = true
         if (!hadError && remainder != null) {
+            val remTarget = remainder()
             val truncatedQuotient =
                 rawQuotient.setScale(giving.pic.fractionalDigits, RoundingMode.DOWN)
             val rem = dividend.subtract(truncatedQuotient.multiply(divisor))
-            if (remainder.assignDecimal(rem, rounded = false, onSizeError = trapError)) {
+            if (remTarget.assignDecimal(rem, rounded = false, onSizeError = trapError)) {
                 hadError = true
             }
         }

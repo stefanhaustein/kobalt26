@@ -160,4 +160,63 @@ class ControlFlowTest {
         CallerProg().run()
         assertEquals("SUB#01=0015\nSUB#02=0020\nFINAL=0020\n", out.toString())
     }
+
+    @Test
+    fun performTimesInlineAndVaryingAfterSemantics() {
+        val out = StringBuilder()
+
+        class LoopProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val N by pic("9(2)", value = 3)
+            val I by pic("9(2)", value = 0)
+            val J by pic("9(2)", value = 0)
+            val SUM by pic("9(3)", value = 0)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+                paragraph(::BODY)
+            }
+
+            fun MAIN() {
+                performTimes(N) {
+                    add(2, to = SUM)
+                }
+                display("T=", SUM)
+
+                // TEST BEFORE with dependent inner FROM (triangular: (1,1),(1,2),(2,2))
+                performVarying(
+                    ::BODY,
+                    clauses = listOf(
+                        varying(I, from = 1, by = 1, until = { I > 2 }),
+                        varying(J, from = I, by = 1, until = { J > 2 }),
+                    ),
+                )
+                display("END-B:", I, ",", J)
+
+                // TEST AFTER: runs at least once and retains terminal values
+                performVarying(
+                    clauses = listOf(
+                        varying(I, from = 1, by = 1, until = { I.isEqualTo(2) }),
+                        varying(J, from = 1, by = 1, until = { J.isEqualTo(2) }),
+                    ),
+                    testAfter = true,
+                ) {
+                    display("A:", I, ",", J)
+                }
+                display("END-A:", I, ",", J)
+                stopRun()
+            }
+
+            fun BODY() {
+                display("B:", I, ",", J)
+            }
+        }
+
+        LoopProg().run()
+        assertEquals(
+            "T=006\n" +
+                "B:01,01\nB:01,02\nB:02,02\nEND-B:03,03\n" +
+                "A:01,01\nA:01,02\nA:02,01\nA:02,02\nEND-A:02,02\n",
+            out.toString(),
+        )
+    }
 }

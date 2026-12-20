@@ -1,6 +1,7 @@
 package kobalt26.runtime.proc
 
 import kobalt26.runtime.data.CobolConditionDelegate
+import kobalt26.runtime.data.AllLiteral
 import kobalt26.runtime.data.CobolField
 import kobalt26.runtime.data.CobolGroup
 import kobalt26.runtime.data.CobolIndex
@@ -416,6 +417,35 @@ abstract class CobolProgram(
         performTimes(target, thru, times.intValue())
     }
 
+    protected fun performTimes(times: Int, body: () -> Unit) {
+        repeat(times) { body() }
+    }
+
+    protected fun performTimes(times: CobolField, body: () -> Unit) {
+        repeat(times.intValue()) { body() }
+    }
+
+    protected class VaryingClause internal constructor(
+        internal val variable: Any,
+        internal val from: Any,
+        internal val by: Any,
+        internal val until: () -> Boolean,
+    )
+
+    protected fun varying(
+        variable: CobolField,
+        from: Any,
+        by: Any,
+        until: () -> Boolean,
+    ): VaryingClause = VaryingClause(variable, from, by, until)
+
+    protected fun varying(
+        variable: CobolIndex,
+        from: Any,
+        by: Any,
+        until: () -> Boolean,
+    ): VaryingClause = VaryingClause(variable, from, by, until)
+
     protected fun performUntil(
         target: KFunction0<Unit>,
         thru: KFunction0<Unit> = target,
@@ -424,14 +454,8 @@ abstract class CobolProgram(
     ) {
         val start = resolveParagraph(target).index
         val end = resolveParagraph(thru).index
-        if (testAfter) {
-            do {
-                executeRange(startIndex = start, thruIndex = end)
-            } while (!until())
-        } else {
-            while (!until()) {
-                executeRange(startIndex = start, thruIndex = end)
-            }
+        performUntil(testAfter = testAfter, until = until) {
+            executeRange(startIndex = start, thruIndex = end)
         }
     }
 
@@ -455,46 +479,144 @@ abstract class CobolProgram(
         target: KFunction0<Unit>,
         thru: KFunction0<Unit> = target,
         variable: CobolField,
-        from: Int,
-        by: Int,
+        from: Any,
+        by: Any,
         testAfter: Boolean = false,
         until: () -> Boolean,
     ) {
         val start = resolveParagraph(target).index
         val end = resolveParagraph(thru).index
-        move(from, to = variable)
-        if (testAfter) {
-            do {
-                executeRange(startIndex = start, thruIndex = end)
-                add(by, to = variable)
-            } while (!until())
-        } else {
-            while (!until()) {
-                executeRange(startIndex = start, thruIndex = end)
-                add(by, to = variable)
-            }
+        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter) {
+            executeRange(startIndex = start, thruIndex = end)
+        }
+    }
+
+    protected fun performVarying(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        variable: CobolIndex,
+        from: Any,
+        by: Any,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+    ) {
+        val start = resolveParagraph(target).index
+        val end = resolveParagraph(thru).index
+        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter) {
+            executeRange(startIndex = start, thruIndex = end)
         }
     }
 
     protected fun performVarying(
         variable: CobolField,
-        from: Int,
-        by: Int,
+        from: Any,
+        by: Any,
         testAfter: Boolean = false,
         until: () -> Boolean,
         body: () -> Unit,
     ) {
-        move(from, to = variable)
+        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter, body)
+    }
+
+    protected fun performVarying(
+        variable: CobolIndex,
+        from: Any,
+        by: Any,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+        body: () -> Unit,
+    ) {
+        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter, body)
+    }
+
+    protected fun performVarying(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        clauses: List<VaryingClause>,
+        testAfter: Boolean = false,
+    ) {
+        val start = resolveParagraph(target).index
+        val end = resolveParagraph(thru).index
+        executePerformVarying(clauses, testAfter) {
+            executeRange(startIndex = start, thruIndex = end)
+        }
+    }
+
+    protected fun performVarying(
+        clauses: List<VaryingClause>,
+        testAfter: Boolean = false,
+        body: () -> Unit,
+    ) {
+        executePerformVarying(clauses, testAfter, body)
+    }
+
+    private fun executePerformVarying(
+        clauses: List<VaryingClause>,
+        testAfter: Boolean,
+        body: () -> Unit,
+    ) {
+        require(clauses.isNotEmpty()) { "PERFORM VARYING requires at least one clause" }
+        for (c in clauses) {
+            initVarying(c.variable, c.from)
+        }
         if (testAfter) {
-            do {
+            while (true) {
                 body()
-                add(by, to = variable)
-            } while (!until())
-        } else {
-            while (!until()) {
-                body()
-                add(by, to = variable)
+                var level = clauses.lastIndex
+                while (level >= 0 && clauses[level].until()) {
+                    level--
+                }
+                if (level < 0) return
+                stepVarying(clauses[level].variable, clauses[level].by)
+                for (i in (level + 1)..clauses.lastIndex) {
+                    initVarying(clauses[i].variable, clauses[i].from)
+                }
             }
+        } else {
+            var level = 0
+            while (true) {
+                if (clauses[level].until()) {
+                    if (level == 0) return
+                    level--
+                    stepVarying(clauses[level].variable, clauses[level].by)
+                    for (i in (level + 1)..clauses.lastIndex) {
+                        initVarying(clauses[i].variable, clauses[i].from)
+                    }
+                } else if (level < clauses.lastIndex) {
+                    level++
+                } else {
+                    body()
+                    stepVarying(clauses[level].variable, clauses[level].by)
+                }
+            }
+        }
+    }
+
+    private fun initVarying(variable: Any, from: Any) {
+        when (variable) {
+            is CobolIndex -> variable.value = CobolIndexOps.asIndexInt(from)
+            is CobolField -> when (from) {
+                is Number -> move(from, to = variable)
+                is CobolField -> move(from, to = variable)
+                is CobolIndex -> move(from.value, to = variable)
+                is FigurativeConstant -> move(from, to = variable)
+                else -> throw IllegalArgumentException("Unsupported VARYING FROM value: $from")
+            }
+            else -> throw IllegalArgumentException("Unsupported VARYING variable: $variable")
+        }
+    }
+
+    private fun stepVarying(variable: Any, by: Any) {
+        when (variable) {
+            is CobolIndex -> variable.value += CobolIndexOps.asIndexInt(by)
+            is CobolField -> when (by) {
+                is Number -> add(by, to = variable)
+                is CobolField -> add(by, to = variable)
+                is CobolIndex -> add(by.value, to = variable)
+                is FigurativeConstant -> add(by, to = variable)
+                else -> throw IllegalArgumentException("Unsupported VARYING BY value: $by")
+            }
+            else -> throw IllegalArgumentException("Unsupported VARYING variable: $variable")
         }
     }
 
@@ -590,6 +712,15 @@ abstract class CobolProgram(
                 FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
             }
             to.fillByte(fill)
+        }
+    }
+
+    protected fun move(source: AllLiteral, to: CobolItem) {
+        to.ensureBound()
+        if (to is CobolField) {
+            to.assignAll(source)
+        } else {
+            to.fillAll(source)
         }
     }
 
@@ -883,6 +1014,24 @@ abstract class CobolProgram(
         CobolArithmetic.asDecimal(into),
         CobolArithmetic.asDecimal(divisor),
         giving,
+        remainder?.let { r -> { r } },
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
+
+    protected fun divide(
+        divisor: Any,
+        into: Any,
+        giving: CobolField,
+        remainder: () -> CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) = CobolArithmetic.executeDivide(
+        CobolArithmetic.asDecimal(into),
+        CobolArithmetic.asDecimal(divisor),
+        giving,
         remainder,
         rounded,
         onSizeError,
@@ -908,6 +1057,24 @@ abstract class CobolProgram(
         by: Any,
         giving: CobolField,
         remainder: CobolField? = null,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) = CobolArithmetic.executeDivide(
+        CobolArithmetic.asDecimal(dividend),
+        CobolArithmetic.asDecimal(by),
+        giving,
+        remainder?.let { r -> { r } },
+        rounded,
+        onSizeError,
+        notOnSizeError,
+    )
+
+    protected fun divideBy(
+        dividend: Any,
+        by: Any,
+        giving: CobolField,
+        remainder: () -> CobolField,
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
@@ -1151,6 +1318,7 @@ abstract class CobolProgram(
         for (item in items) {
             when (item) {
                 is CobolItem -> output.append(item.displayString())
+                is AllLiteral -> output.append(item.pattern)
                 else -> output.append(item.toString())
             }
         }

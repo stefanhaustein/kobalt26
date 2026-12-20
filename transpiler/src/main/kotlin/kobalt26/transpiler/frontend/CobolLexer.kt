@@ -76,7 +76,7 @@ object CobolLexer {
             Regex("[,;](?=\\s|$)") to CobolTokenType.WHITESPACE,
             Regex("\"([^\"]|\"\")*\"|'([^']|'')*'") to CobolTokenType.STRING,
             Regex("\\d+\\.\\d+|\\.\\d+") to CobolTokenType.NUMBER,
-            Regex("[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*") to CobolTokenType.WORD,
+            Regex("[A-Za-z0-9_]+(?:-+[A-Za-z0-9_]+)*") to CobolTokenType.WORD,
             Regex("<=|>=|<>|\\*\\*") to CobolTokenType.SYMBOL,
             Regex("[.()+\\-*/=<>,;$:]") to CobolTokenType.SYMBOL,
         )

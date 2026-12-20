@@ -632,17 +632,31 @@ internal class ProcedureDivisionParser(
 
     private fun parsePerform(): StatementIr {
         scanner.consume("PERFORM")
-        if (scanner.isWord("UNTIL") || scanner.isWord("VARYING")) {
-            var varying: VaryingIr? = null
+        if (scanner.isWord("UNTIL") || scanner.isWord("VARYING")
+            || scanner.isWord("WITH") || scanner.isWord("TEST")
+            || isTimesAhead() || isStatementBoundary()
+        ) {
+            val testAfter = parseTestClause()
+            var times: ExprIr? = null
+            var varying: List<VaryingIr> = emptyList()
             var until: ExprIr? = null
             if (scanner.tryConsume("VARYING")) {
-                varying = parseVaryingClause()
+                varying = parseVaryingClauses()
             } else if (scanner.tryConsume("UNTIL")) {
                 until = expr.parseExpr()
+            } else if (isTimesAhead()) {
+                times = expr.parseAtomExpr()
+                scanner.consume("TIMES")
             }
             val body = parseStatementsUntil("END-PERFORM")
             scanner.consume("END-PERFORM")
-            return StatementIr.InlinePerform(varying = varying, until = until, body = body)
+            return StatementIr.InlinePerform(
+                times = times,
+                varying = varying,
+                until = until,
+                testAfter = testAfter,
+                body = body,
+            )
         }
         val target = scanner.consume(CobolTokenType.WORD).text
         val thru = if (scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH")) {
@@ -650,20 +664,69 @@ internal class ProcedureDivisionParser(
         } else {
             null
         }
+        val testAfter = parseTestClause()
         var times: ExprIr? = null
-        var varying: VaryingIr? = null
+        var varying: List<VaryingIr> = emptyList()
         var until: ExprIr? = null
         if (scanner.tryConsume("VARYING")) {
-            varying = parseVaryingClause()
+            varying = parseVaryingClauses()
         } else if (scanner.tryConsume("UNTIL")) {
             until = expr.parseExpr()
         } else if (!scanner.eof && !scanner.isSymbol(".") && !isStatementBoundary()
-            && scanner.lookAhead(1).text == "TIMES"
+            && isTimesAhead()
         ) {
             times = expr.parseAtomExpr()
             scanner.consume("TIMES")
         }
-        return StatementIr.Perform(target, thru, times, varying, until)
+        return StatementIr.Perform(target, thru, times, varying, until, testAfter)
+    }
+
+    private fun parseTestClause(): Boolean {
+        if (!scanner.isWord("WITH") && !scanner.isWord("TEST")) return false
+        scanner.tryConsume("WITH")
+        scanner.consume("TEST")
+        return if (scanner.tryConsume("AFTER")) {
+            true
+        } else {
+            scanner.consume("BEFORE")
+            false
+        }
+    }
+
+    private fun isTimesAhead(): Boolean {
+        if (scanner.eof) return false
+        var offset = 0
+        if (scanner.isSymbol("+") || scanner.isSymbol("-")) {
+            offset = 1
+        }
+        val next = scanner.lookAhead(offset + 1)
+        if (next.type == CobolTokenType.WORD && next.text == "TIMES") return true
+        if (next.type == CobolTokenType.SYMBOL && next.text == "(") {
+            var depth = 0
+            var k = offset + 1
+            while (true) {
+                val tok = scanner.lookAhead(k)
+                if (tok.type == CobolTokenType.EOF) return false
+                if (tok.type == CobolTokenType.SYMBOL && tok.text == "(") depth++
+                else if (tok.type == CobolTokenType.SYMBOL && tok.text == ")") {
+                    depth--
+                    if (depth == 0) {
+                        val after = scanner.lookAhead(k + 1)
+                        return after.type == CobolTokenType.WORD && after.text == "TIMES"
+                    }
+                }
+                k++
+            }
+        }
+        return false
+    }
+
+    private fun parseVaryingClauses(): List<VaryingIr> {
+        val clauses = mutableListOf(parseVaryingClause())
+        while (scanner.tryConsume("AFTER")) {
+            clauses.add(parseVaryingClause())
+        }
+        return clauses
     }
 
     private fun parseVaryingClause(): VaryingIr {
@@ -796,6 +859,6 @@ internal class ProcedureDivisionParser(
             "END-ADD", "END-SUBTRACT", "END-MULTIPLY", "END-DIVIDE", "END-COMPUTE",
         )
 
-        private val BOUNDARY_KEYWORDS = STATEMENT_KEYWORDS + setOf("ON", "SIZE")
+        private val BOUNDARY_KEYWORDS = STATEMENT_KEYWORDS + setOf("ON", "SIZE", "NOT")
     }
 }

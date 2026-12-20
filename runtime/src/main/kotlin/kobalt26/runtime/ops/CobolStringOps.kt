@@ -1,5 +1,6 @@
 package kobalt26.runtime.ops
 
+import kobalt26.runtime.data.AllLiteral
 import kobalt26.runtime.data.CobolField
 import kobalt26.runtime.data.CobolItem
 import kobalt26.runtime.data.FigurativeConstant
@@ -25,6 +26,7 @@ enum class InspectMode {
 internal object CobolStringOps {
     fun textOf(value: Any, encoding: CobolEncoding): String = when (value) {
         is CobolItem -> value.displayString()
+        is AllLiteral -> value.pattern
         is FigurativeConstant -> when (value) {
             FigurativeConstant.SPACES -> " "
             FigurativeConstant.ZEROS -> "0"

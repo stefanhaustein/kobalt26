@@ -345,6 +345,7 @@ class KotlinEmitter(
 
     private fun renderValue(value: ValueSpecIr): String = when (value) {
         is ValueSpecIr.StringLiteral -> "\"${escapeKotlinString(value.text)}\""
+        is ValueSpecIr.AllLiteral -> stmtEmitter.renderAllLiteral(value.text)
         is ValueSpecIr.NumberLiteral -> stmtEmitter.renderNumberLiteral(value.text)
         is ValueSpecIr.Figurative -> stmtEmitter.renderFigurative(value.name)
         is ValueSpecIr.ConditionValues -> error("Unexpected nested ConditionValues")

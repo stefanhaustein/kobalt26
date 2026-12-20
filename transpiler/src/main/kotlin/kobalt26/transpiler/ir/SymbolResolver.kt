@@ -115,7 +115,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
     private fun resolveExpr(expr: ExprIr): ExprIr = when (expr) {
         is ExprIr.Ref -> ExprIr.Ref(resolveRef(expr.ref))
-        is ExprIr.StringLit, is ExprIr.NumberLit, is ExprIr.Figurative -> expr
+        is ExprIr.StringLit, is ExprIr.AllLit, is ExprIr.NumberLit, is ExprIr.Figurative -> expr
         is ExprIr.Unary -> expr.copy(operand = resolveExpr(expr.operand))
         is ExprIr.Binary -> expr.copy(
             left = resolveExpr(expr.left),
@@ -262,7 +262,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
         )
         is StatementIr.Perform -> stmt.copy(
             times = stmt.times?.let(::resolveExpr),
-            varying = stmt.varying?.let { v ->
+            varying = stmt.varying.map { v ->
                 v.copy(
                     variable = resolveRef(v.variable),
                     from = resolveExpr(v.from),
@@ -273,7 +273,8 @@ class SymbolResolver(private val program: CobolProgramIr) {
             until = stmt.until?.let(::resolveExpr),
         )
         is StatementIr.InlinePerform -> stmt.copy(
-            varying = stmt.varying?.let { v ->
+            times = stmt.times?.let(::resolveExpr),
+            varying = stmt.varying.map { v ->
                 v.copy(
                     variable = resolveRef(v.variable),
                     from = resolveExpr(v.from),

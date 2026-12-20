@@ -126,4 +126,75 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("setIndex(I_GRP.I_CHILD, to = 3)"), kt)
         assertTrue(kt.contains("WS_DEC.isEqualTo(BigDecimal(\"+.1\"))"), kt)
     }
+
+    @Test
+    fun notOnSizeErrorDoubleHyphenInlineTimesAndVaryingAfter() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. FIX-CHECK.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  TA--X PIC 9(3) VALUE 10.
+            |       77  WS-FLG PIC X(1) VALUE "0".
+            |       77  I PIC 9(2) VALUE 0.
+            |       77  J PIC 9(2) VALUE 0.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           MULTIPLY 50 BY TA--X
+            |               ON SIZE ERROR MOVE "1" TO WS-FLG
+            |               NOT ON SIZE ERROR MOVE "2" TO WS-FLG.
+            |           PERFORM 4 TIMES
+            |               ADD 1 TO TA--X
+            |           END-PERFORM
+            |           PERFORM I TIMES
+            |               ADD 1 TO TA--X
+            |           END-PERFORM
+            |           PERFORM 1000-STEP WITH TEST AFTER
+            |               VARYING I FROM 1 BY 1 UNTIL I = 2
+            |               AFTER J FROM 1 BY 1 UNTIL J = 2.
+            |           STOP RUN.
+            |       1000-STEP.
+            |           ADD 1 TO TA--X.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("val TA__X by pic(\"9(3)\", value = 10)"), kt)
+        assertTrue(kt.contains("onSizeError = {"), kt)
+        assertTrue(kt.contains("notOnSizeError = {"), kt)
+        assertTrue(kt.contains("performTimes(4) {"), kt)
+        assertTrue(kt.contains("performTimes(I) {"), kt)
+        assertTrue(kt.contains("clauses = listOf("), kt)
+        assertTrue(kt.contains("varying(I, from = 1, by = 1, until = { I.isEqualTo(2) })"), kt)
+        assertTrue(kt.contains("varying(J, from = 1, by = 1, until = { J.isEqualTo(2) })"), kt)
+        assertTrue(kt.contains("testAfter = true,"), kt)
+    }
+
+    @Test
+    fun lazyRemainderAndAllLiteralTranspile() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. REM-ALL.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  WS-REMS.
+            |           05  WS-REM OCCURS 20 PIC 99.
+            |       77  WS-ANS PIC 99 VALUE ZERO.
+            |       77  WS-TXT PIC X(8) VALUE ALL "AB".
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           DIVIDE 6 INTO 100 GIVING WS-ANS REMAINDER WS-REM (WS-ANS).
+            |           MOVE ALL "XYZ" TO WS-TXT.
+            |           IF WS-TXT = ALL "XYZ"
+            |               DISPLAY "OK"
+            |           END-IF.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("import kobalt26.runtime.data.allOf"), kt)
+        assertTrue(kt.contains("val WS_TXT by pic(\"X(8)\", value = allOf(\"AB\"))"), kt)
+        assertTrue(kt.contains("remainder = { WS_REMS.WS_REM[WS_ANS] }"), kt)
+        assertTrue(kt.contains("move(allOf(\"XYZ\"), to = WS_TXT)"), kt)
+        assertTrue(kt.contains("WS_TXT.isEqualTo(allOf(\"XYZ\"))"), kt)
+    }
 }

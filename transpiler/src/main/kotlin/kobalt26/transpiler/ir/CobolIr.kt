@@ -32,6 +32,7 @@ data class FileDescIr(
 
 sealed interface ValueSpecIr {
     data class StringLiteral(val text: String) : ValueSpecIr
+    data class AllLiteral(val text: String) : ValueSpecIr
     data class NumberLiteral(val text: String) : ValueSpecIr
     data class Figurative(val name: String) : ValueSpecIr
     data class ConditionValues(val entries: List<ConditionEntryIr>) : ValueSpecIr
@@ -117,6 +118,7 @@ data class InspectConvertIr(
 sealed interface ExprIr {
     data class Ref(val ref: FieldRefIr) : ExprIr
     data class StringLit(val text: String) : ExprIr
+    data class AllLit(val text: String) : ExprIr
     data class NumberLit(val text: String) : ExprIr
     data class Figurative(val name: String) : ExprIr
     data class Unary(val op: String, val operand: ExprIr) : ExprIr
@@ -226,12 +228,15 @@ sealed interface StatementIr {
         val target: String,
         val thru: String? = null,
         val times: ExprIr? = null,
-        val varying: VaryingIr? = null,
+        val varying: List<VaryingIr> = emptyList(),
         val until: ExprIr? = null,
+        val testAfter: Boolean = false,
     ) : StatementIr
     data class InlinePerform(
-        val varying: VaryingIr? = null,
+        val times: ExprIr? = null,
+        val varying: List<VaryingIr> = emptyList(),
         val until: ExprIr? = null,
+        val testAfter: Boolean = false,
         val body: List<StatementIr>,
     ) : StatementIr
     data class Open(val entries: List<Pair<OpenModeIr, List<String>>>) : StatementIr

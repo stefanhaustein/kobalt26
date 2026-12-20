@@ -108,6 +108,18 @@ sealed interface ConditionMatcher {
 
         override fun assignTrueValue(field: CobolField) = field.assignString(start)
     }
+
+    data class SingleFigurative(val value: FigurativeConstant) : ConditionMatcher {
+        override fun matches(field: CobolField): Boolean = field.isEqualTo(value)
+
+        override fun assignTrueValue(field: CobolField) = field.assignFigurative(value)
+    }
+
+    data class SingleAll(val value: AllLiteral) : ConditionMatcher {
+        override fun matches(field: CobolField): Boolean = field.isEqualTo(value)
+
+        override fun assignTrueValue(field: CobolField) = field.assignAll(value)
+    }
 }
 
 class CobolConditionDelegate(
@@ -136,6 +148,8 @@ class CobolConditionDelegate(
 
 internal fun toConditionMatcher(spec: Any): ConditionMatcher = when (spec) {
     is ConditionMatcher -> spec
+    is FigurativeConstant -> ConditionMatcher.SingleFigurative(spec)
+    is AllLiteral -> ConditionMatcher.SingleAll(spec)
     is String -> ConditionMatcher.SingleString(spec)
     is Int -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec.toLong()))
     is Long -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec))

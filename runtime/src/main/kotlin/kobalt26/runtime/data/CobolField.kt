@@ -23,6 +23,7 @@ class CobolField(
         val init = initialValue ?: return
         when (init) {
             is FigurativeConstant -> assignFigurative(init)
+            is AllLiteral -> assignAll(init)
             is String -> assignString(init)
             is Int -> assignDecimal(BigDecimal.valueOf(init.toLong()))
             is Long -> assignDecimal(BigDecimal.valueOf(init))
@@ -100,6 +101,12 @@ class CobolField(
             FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
         }
         fillByte(fill)
+    }
+
+    fun assignAll(all: AllLiteral) {
+        ensureBound()
+        val len = if (pic.category == PicCategory.NUMERIC) pic.totalDigits else byteLength
+        assignString(all.expandTo(len))
     }
 
     fun assignDecimal(

@@ -344,6 +344,7 @@ object NistCorpusRunner {
             }
             cleaned
                 .replace("XXXXX055", "\"report.log\"")
+                .replace("XXXXX081", "\"!@#%^&*?\"")
                 .replace("XXXXX082", "GNU-LINUX")
                 .replace("XXXXX083", "GNU-LINUX")
                 .replace("XXXXX001", "\"file001.dat\"")

@@ -6,6 +6,7 @@ import kobalt26.transpiler.ir.FieldRefIr
 import kobalt26.transpiler.ir.OpenModeIr
 import kobalt26.transpiler.ir.ParagraphIr
 import kobalt26.transpiler.ir.StatementIr
+import kobalt26.transpiler.ir.VaryingIr
 
 internal class StatementEmitter(
     private val line: (String) -> Unit,
@@ -302,7 +303,10 @@ internal class StatementEmitter(
                     add("$secondParam = ${renderExpr(secExpr)}")
                     add("giving = ${renderFieldRef(g.ref)}")
                     if (stmt.remainder != null) {
-                        add("remainder = ${renderFieldRef(stmt.remainder)}")
+                        val remCode = renderFieldRef(stmt.remainder)
+                        val needsLazy = stmt.remainder.subscripts.isNotEmpty()
+                            || stmt.remainder.refMod != null
+                        add(if (needsLazy) "remainder = { $remCode }" else "remainder = $remCode")
                     }
                 }
                 emitCallWithSizeError(
@@ -517,20 +521,29 @@ internal class StatementEmitter(
         val thruPart = stmt.thru?.let {
             ", thru = ::${IdentifierMapper.toKotlinIdentifier(it)}"
         } ?: ""
+        val testAfterPart = if (stmt.testAfter) ", testAfter = true" else ""
         when {
-            stmt.varying != null -> {
-                val v = stmt.varying
+            stmt.varying.size == 1 -> {
+                val v = stmt.varying.single()
                 line("${pad}performVarying(")
                 line("$pad    $target$thruPart,")
                 line("$pad    variable = ${renderFieldRef(v.variable)},")
                 line("$pad    from = ${renderExpr(v.from)},")
                 line("$pad    by = ${renderExpr(v.by)},")
+                if (stmt.testAfter) line("$pad    testAfter = true,")
                 line("$pad    until = { ${renderExpr(v.until)} },")
+                line("$pad)")
+            }
+            stmt.varying.size > 1 -> {
+                line("${pad}performVarying(")
+                line("$pad    $target$thruPart,")
+                emitVaryingClauses(stmt.varying, pad)
+                if (stmt.testAfter) line("$pad    testAfter = true,")
                 line("$pad)")
             }
             stmt.until != null -> {
                 val untilCode = renderExpr(stmt.until)
-                line("${pad}performUntil($target$thruPart, until = { $untilCode })")
+                line("${pad}performUntil($target$thruPart$testAfterPart, until = { $untilCode })")
             }
             stmt.times != null -> {
                 val timesCode = renderExpr(stmt.times)
@@ -542,22 +555,55 @@ internal class StatementEmitter(
 
     private fun emitInlinePerform(stmt: StatementIr.InlinePerform, indent: Int) {
         val pad = "    ".repeat(indent)
-        if (stmt.varying != null) {
-            val v = stmt.varying
-            line("${pad}performVarying(")
-            line("$pad    variable = ${renderFieldRef(v.variable)},")
-            line("$pad    from = ${renderExpr(v.from)},")
-            line("$pad    by = ${renderExpr(v.by)},")
-            line("$pad    until = { ${renderExpr(v.until)} },")
-            line("$pad) {")
-            for (s in stmt.body) emitStatement(s, indent + 1)
-            line("$pad}")
-        } else {
-            val untilExpr = stmt.until?.let(::renderExpr) ?: "true"
-            line("${pad}performUntil(until = { $untilExpr }) {")
-            for (s in stmt.body) emitStatement(s, indent + 1)
-            line("$pad}")
+        when {
+            stmt.varying.size == 1 -> {
+                val v = stmt.varying.single()
+                line("${pad}performVarying(")
+                line("$pad    variable = ${renderFieldRef(v.variable)},")
+                line("$pad    from = ${renderExpr(v.from)},")
+                line("$pad    by = ${renderExpr(v.by)},")
+                if (stmt.testAfter) line("$pad    testAfter = true,")
+                line("$pad    until = { ${renderExpr(v.until)} },")
+                line("$pad) {")
+                for (s in stmt.body) emitStatement(s, indent + 1)
+                line("$pad}")
+            }
+            stmt.varying.size > 1 -> {
+                line("${pad}performVarying(")
+                emitVaryingClauses(stmt.varying, pad)
+                if (stmt.testAfter) line("$pad    testAfter = true,")
+                line("$pad) {")
+                for (s in stmt.body) emitStatement(s, indent + 1)
+                line("$pad}")
+            }
+            stmt.times != null -> {
+                line("${pad}performTimes(${renderExpr(stmt.times)}) {")
+                for (s in stmt.body) emitStatement(s, indent + 1)
+                line("$pad}")
+            }
+            stmt.until != null -> {
+                val testAfterArg = if (stmt.testAfter) "testAfter = true, " else ""
+                line("${pad}performUntil(${testAfterArg}until = { ${renderExpr(stmt.until)} }) {")
+                for (s in stmt.body) emitStatement(s, indent + 1)
+                line("$pad}")
+            }
+            else -> {
+                for (s in stmt.body) emitStatement(s, indent)
+            }
         }
+    }
+
+    private fun emitVaryingClauses(clauses: List<VaryingIr>, pad: String) {
+        line("$pad    clauses = listOf(")
+        for (v in clauses) {
+            val vRef = renderFieldRef(v.variable)
+            val vFrom = renderExpr(v.from)
+            val vBy = renderExpr(v.by)
+            val vUntil = renderExpr(v.until)
+            val clause = "varying($vRef, from = $vFrom, by = $vBy, until = { $vUntil }),"
+            line("$pad        $clause")
+        }
+        line("$pad    ),")
     }
 
     private fun emitRead(stmt: StatementIr.Read, indent: Int) {
@@ -679,9 +725,15 @@ internal class StatementEmitter(
         else -> error("Unsupported figurative constant '$name'")
     }
 
+    fun renderAllLiteral(text: String): String {
+        useImport("kobalt26.runtime.data.allOf")
+        return "allOf(\"${escapeKotlinString(text)}\")"
+    }
+
     fun renderExpr(expr: ExprIr): String = when (expr) {
         is ExprIr.Ref -> renderFieldRef(expr.ref)
         is ExprIr.StringLit -> "\"${escapeKotlinString(expr.text)}\""
+        is ExprIr.AllLit -> renderAllLiteral(expr.text)
         is ExprIr.NumberLit -> renderNumberLiteral(expr.text)
         is ExprIr.Figurative -> when (expr.name) {
             "TRUE" -> "true"

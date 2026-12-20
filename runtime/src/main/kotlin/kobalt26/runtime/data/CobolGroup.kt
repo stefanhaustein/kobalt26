@@ -50,6 +50,8 @@ class CobolTable<T : CobolItem>(
 
     operator fun get(index: CobolIndex): T = get(index.value)
 
+    operator fun get(index: BigDecimal): T = get(index.toInt())
+
     override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
         this.buffer = buffer
         this.absoluteOffset = baseOffset + localOffset

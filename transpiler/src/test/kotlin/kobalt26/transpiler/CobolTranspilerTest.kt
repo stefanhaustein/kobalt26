@@ -98,4 +98,30 @@ class CobolTranspilerTest {
         assertTrue(callerKt.contains("val ACCT_RECORD by group(::AcctRecord)"), callerKt)
         assertTrue(callerKt.contains("call(::SubProg, ACCT_RECORD, WS_OUT)"), callerKt)
     }
+
+    @Test
+    fun groupUsageIndexAndSignedLiteralFold() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. IDX-GRP.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  I-GRP USAGE IS INDEX.
+            |           05  I-CHILD.
+            |       01  WS-DEC PIC SV9(2) VALUE +.1.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           SET I-CHILD TO 3
+            |           IF WS-DEC = +.1
+            |               DISPLAY "OK"
+            |           END-IF
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("class IGrp : CobolGroup()"), kt)
+        assertTrue(kt.contains("val I_CHILD by cobolIndex()"), kt)
+        assertTrue(kt.contains("setIndex(I_GRP.I_CHILD, to = 3)"), kt)
+        assertTrue(kt.contains("WS_DEC.isEqualTo(BigDecimal(\"+.1\"))"), kt)
+    }
 }

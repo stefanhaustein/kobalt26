@@ -47,6 +47,7 @@ data class DataItemIr(
     val name: String,
     val pic: String? = null,
     val usage: UsageIr = UsageIr.DISPLAY,
+    val explicitUsage: Boolean = false,
     val value: ValueSpecIr? = null,
     val blankWhenZero: Boolean = false,
     val redefines: String? = null,
@@ -57,7 +58,7 @@ data class DataItemIr(
 ) {
     val isFiller: Boolean get() = name == "FILLER"
     val isCondition: Boolean get() = level == 88
-    val isIndex: Boolean get() = usage == UsageIr.INDEX
+    val isIndex: Boolean get() = usage == UsageIr.INDEX && children.isEmpty()
     val isGroup: Boolean get() = pic == null && !isCondition && !isIndex
 }
 

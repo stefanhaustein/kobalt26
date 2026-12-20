@@ -3,6 +3,8 @@
 package kobalt26.runtime
 
 import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.HIGH_VALUES
+import kobalt26.runtime.data.LOW_VALUES
 import kobalt26.runtime.data.SPACES
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.ops.InspectMode
@@ -11,6 +13,7 @@ import kobalt26.runtime.ops.UnstringDelimiter
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import java.math.BigDecimal
 
 class StringAndTableTest {
 
@@ -116,5 +119,44 @@ class StringAndTableTest {
                 "F2=[NONE  ]\n",
             out.toString(),
         )
+    }
+
+    @Test
+    fun relativeSubscriptsGroupMoveAndLhsFigurativeComparisons() {
+        val out = StringBuilder()
+
+        class PairGroup : CobolGroup() {
+            val A by pic("9")
+            val B by pic("9")
+        }
+
+        class TabGroup : CobolGroup() {
+            val ELEM by occurs(5, "99")
+        }
+
+        class EdgeProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val TAB by group(::TabGroup)
+            val PAIR by group(::PairGroup)
+            val SUB by pic("9", value = 2)
+            val LOW_CH by pic("X", value = LOW_VALUES)
+            val DEC by pic("SV9", value = BigDecimal("+.1"))
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                move(42, to = TAB.ELEM[SUB + 1])
+                move(19, to = PAIR)
+                val hiGt = HIGH_VALUES > LOW_CH
+                val hiEq = HIGH_VALUES.isEqualTo(LOW_CH)
+                val decEq = DEC.isEqualTo(+(BigDecimal(".1")))
+                display(TAB.ELEM[3], ":", PAIR.A, PAIR.B, ":", hiGt, ":", hiEq, ":", decEq)
+                stopRun()
+            }
+        }
+
+        EdgeProg().run()
+        assertEquals("42:19:true:false:true\n", out.toString())
     }
 }

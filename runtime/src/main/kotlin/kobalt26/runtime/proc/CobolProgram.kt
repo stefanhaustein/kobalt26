@@ -622,20 +622,30 @@ abstract class CobolProgram(
         }
     }
 
-    protected fun move(source: Int, to: CobolField) {
-        to.assignDecimal(BigDecimal.valueOf(source.toLong()))
+    protected fun move(source: Int, to: CobolItem) {
+        moveNumber(BigDecimal.valueOf(source.toLong()), to)
     }
 
-    protected fun move(source: Long, to: CobolField) {
-        to.assignDecimal(BigDecimal.valueOf(source))
+    protected fun move(source: Long, to: CobolItem) {
+        moveNumber(BigDecimal.valueOf(source), to)
     }
 
-    protected fun move(source: Double, to: CobolField) {
-        to.assignDecimal(BigDecimal.valueOf(source))
+    protected fun move(source: Double, to: CobolItem) {
+        moveNumber(BigDecimal.valueOf(source), to)
     }
 
-    protected fun move(source: BigDecimal, to: CobolField) {
-        to.assignDecimal(source)
+    protected fun move(source: BigDecimal, to: CobolItem) {
+        moveNumber(source, to)
+    }
+
+    private fun moveNumber(source: BigDecimal, to: CobolItem) {
+        to.ensureBound()
+        if (to is CobolField) {
+            to.assignDecimal(source)
+        } else {
+            val encoded = encoding.encode(source.abs().toPlainString())
+            to.writeRawBytes(encoded, 0, encoded.size)
+        }
     }
 
     protected fun move(source: FigurativeConstant, to: CobolItem) {
@@ -1163,6 +1173,7 @@ abstract class CobolProgram(
 
     protected operator fun CobolField.unaryMinus(): BigDecimal = this.decimal().negate()
     protected operator fun CobolField.unaryPlus(): BigDecimal = this.decimal()
+    protected operator fun BigDecimal.unaryPlus(): BigDecimal = this
 
     // --- Sequential file I/O verbs ---
 
@@ -1352,9 +1363,13 @@ abstract class CobolProgram(
         else -> throw IllegalArgumentException("Expected index value, got $value")
     }
 
-    // --- Symmetric literal/figurative equality helpers ---
+    // --- Symmetric literal comparison helpers ---
 
-    protected fun FigurativeConstant.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
+    protected operator fun String.compareTo(other: CobolItem): Int = -other.compareTo(this)
+    protected operator fun Int.compareTo(other: CobolField): Int = -other.compareTo(this)
+    protected operator fun Int.compareTo(other: CobolIndex): Int = -other.compareTo(this)
+    protected operator fun BigDecimal.compareTo(other: CobolField): Int = -other.compareTo(this)
+
     protected fun String.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
     protected fun Int.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
     protected fun Int.isEqualTo(other: CobolIndex): Boolean = other.isEqualTo(this)

@@ -8,6 +8,11 @@ enum class FigurativeConstant {
     QUOTES,
     LOW_VALUES,
     HIGH_VALUES,
+    ;
+
+    operator fun compareTo(other: CobolItem): Int = -other.compareTo(this)
+
+    fun isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
 }
 
 val SPACES: FigurativeConstant = FigurativeConstant.SPACES

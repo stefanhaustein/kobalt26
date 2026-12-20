@@ -957,7 +957,14 @@ class KotlinEmitter(
                 val inner = renderExpr(expr.operand)
                 if (expr.operand is ExprIr.Ref) "!$inner" else "!($inner)"
             }
-            "-", "+" -> "${expr.op}(${renderExpr(expr.operand)})"
+            "-", "+" -> {
+                val opd = expr.operand
+                if (opd is ExprIr.NumberLit && !opd.text.startsWith('+') && !opd.text.startsWith('-')) {
+                    renderNumberLiteral(expr.op + opd.text)
+                } else {
+                    "${expr.op}(${renderExpr(opd)})"
+                }
+            }
             else -> error("Unsupported unary operator '${expr.op}'")
         }
         is ExprIr.Binary -> when (expr.op) {

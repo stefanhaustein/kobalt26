@@ -295,6 +295,7 @@ class CobolParser(
 
         var pic: String? = null
         var usage = UsageIr.DISPLAY
+        var explicitUsage = false
         var value: ValueSpecIr? = null
         var blankWhenZero = false
         var redefines: String? = null
@@ -319,12 +320,14 @@ class CobolParser(
                 scanner.tryConsume("USAGE") -> {
                     scanner.tryConsume("IS")
                     usage = parseUsageWord()
+                    explicitUsage = true
                 }
                 isWord("DISPLAY") || isWord("COMP") || isWord("COMP-3")
                     || isWord("COMP-4") || isWord("BINARY") || isWord("PACKED-DECIMAL")
                     || isWord("COMPUTATIONAL") || isWord("COMPUTATIONAL-3")
                     || isWord("COMPUTATIONAL-4") || isWord("INDEX") -> {
                     usage = parseUsageWord()
+                    explicitUsage = true
                 }
                 scanner.tryConsume("SYNC") || scanner.tryConsume("SYNCHRONIZED") -> {
                     scanner.tryConsume("LEFT") || scanner.tryConsume("RIGHT")
@@ -377,6 +380,7 @@ class CobolParser(
             name = name,
             pic = pic,
             usage = usage,
+            explicitUsage = explicitUsage,
             value = value,
             blankWhenZero = blankWhenZero,
             redefines = redefines,
@@ -469,8 +473,22 @@ class CobolParser(
 
     private fun buildDataHierarchy(flat: List<DataItemIr>): List<DataItemIr> {
         class Node(val item: DataItemIr, val children: MutableList<Node> = mutableListOf()) {
-            fun toIr(): DataItemIr =
-                if (children.isEmpty()) item else item.copy(children = children.map(Node::toIr))
+            fun toIr(inheritedUsage: UsageIr? = null): DataItemIr {
+                val effectiveUsage = if (!item.explicitUsage && inheritedUsage != null && !item.isCondition) {
+                    inheritedUsage
+                } else {
+                    item.usage
+                }
+                val nextInherited = if (effectiveUsage != UsageIr.DISPLAY) effectiveUsage else null
+                return if (children.isEmpty()) {
+                    if (effectiveUsage == item.usage) item else item.copy(usage = effectiveUsage)
+                } else {
+                    item.copy(
+                        usage = effectiveUsage,
+                        children = children.map { it.toIr(nextInherited) },
+                    )
+                }
+            }
         }
 
         val roots = mutableListOf<Node>()

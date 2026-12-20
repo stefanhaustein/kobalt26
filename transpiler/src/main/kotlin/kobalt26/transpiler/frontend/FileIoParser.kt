@@ -32,9 +32,9 @@ internal class FileIoParser(
         scanner.tryConsume("NEXT")
         scanner.tryConsume("RECORD")
         val into = if (scanner.tryConsume("INTO")) expr.parseFieldRef() else null
-        val (atEnd, notAtEnd) = proc.parseConditionalPair("AT", "END", "END-READ")
+        val atEnd = proc.parseConditionalPair("AT", "END", "END-READ")
         scanner.tryConsume("END-READ")
-        return StatementIr.Read(fileName, into, atEnd, notAtEnd)
+        return StatementIr.Read(fileName, into, atEnd)
     }
 
     fun parseWrite(): StatementIr.Write {

@@ -1,11 +1,13 @@
 package kobalt26.transpiler.emit
 
 import kobalt26.transpiler.ir.ArithTargetIr
-import kobalt26.transpiler.ir.CorrPairIr
+import kobalt26.transpiler.ir.ArithVerbIr
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.HandlerPairIr
 import kobalt26.transpiler.ir.OpenModeIr
 import kobalt26.transpiler.ir.ParagraphIr
+import kobalt26.transpiler.ir.PerformControlIr
 import kobalt26.transpiler.ir.StatementIr
 import kobalt26.transpiler.ir.VaryingIr
 
@@ -50,28 +52,8 @@ internal class StatementEmitter(
                     line("${pad}move($src, to = $tgt)")
                 }
             }
-            is StatementIr.Add -> emitAdd(stmt, indent)
-            is StatementIr.AddCorresponding -> emitCorrArith(
-                verb = "add",
-                targetParam = "to",
-                pairs = stmt.pairs,
-                rounded = stmt.rounded,
-                onSizeError = stmt.onSizeError,
-                notOnSizeError = stmt.notOnSizeError,
-                indent = indent,
-            )
-            is StatementIr.Subtract -> emitSubtract(stmt, indent)
-            is StatementIr.SubtractCorresponding -> emitCorrArith(
-                verb = "subtract",
-                targetParam = "from",
-                pairs = stmt.pairs,
-                rounded = stmt.rounded,
-                onSizeError = stmt.onSizeError,
-                notOnSizeError = stmt.notOnSizeError,
-                indent = indent,
-            )
-            is StatementIr.Multiply -> emitMultiply(stmt, indent)
-            is StatementIr.Divide -> emitDivide(stmt, indent)
+            is StatementIr.Arithmetic -> emitArithmetic(stmt, indent)
+            is StatementIr.ArithCorresponding -> emitCorrArith(stmt, indent)
             is StatementIr.Initialize -> {
                 val args = stmt.targets.joinToString(", ") { renderFieldRef(it) }
                 line("${pad}initialize($args)")
@@ -179,72 +161,72 @@ internal class StatementEmitter(
         }
     }
 
-    private fun emitCorrArith(
-        verb: String,
-        targetParam: String,
-        pairs: List<CorrPairIr>,
-        rounded: Boolean,
-        onSizeError: List<StatementIr>,
-        notOnSizeError: List<StatementIr>,
-        indent: Int,
-    ) {
+    private fun verbMeta(verb: ArithVerbIr): Pair<String, String> = when (verb) {
+        ArithVerbIr.ADD -> "add" to "to"
+        ArithVerbIr.SUBTRACT -> "subtract" to "from"
+        ArithVerbIr.MULTIPLY -> "multiply" to "by"
+        ArithVerbIr.DIVIDE_INTO -> "divide" to "into"
+        ArithVerbIr.DIVIDE_BY -> "divideBy" to "by"
+    }
+
+    private fun emitCorrArith(stmt: StatementIr.ArithCorresponding, indent: Int) {
+        val (verb, targetParam) = verbMeta(stmt.verb)
         val pad = "    ".repeat(indent)
-        val hasSizeHandlers = onSizeError.isNotEmpty() || notOnSizeError.isNotEmpty()
+        val onErr = stmt.sizeError.on
+        val notOnErr = stmt.sizeError.notOn
         when {
-            pairs.isEmpty() -> {
-                for (s in notOnSizeError) emitStatement(s, indent)
+            stmt.pairs.isEmpty() -> {
+                for (s in notOnErr) emitStatement(s, indent)
             }
-            !hasSizeHandlers -> {
-                for (pair in pairs) {
+            stmt.sizeError.isEmpty -> {
+                for (pair in stmt.pairs) {
                     val src = renderFieldRef(pair.source)
                     val tgt = renderFieldRef(pair.target)
                     emitCallWithSizeError(
                         verb,
                         listOf(src, "$targetParam = $tgt"),
-                        rounded,
-                        emptyList(),
-                        emptyList(),
+                        stmt.rounded,
+                        HandlerPairIr(),
                         indent,
                     )
                 }
             }
-            pairs.size == 1 -> {
-                val pair = pairs.single()
+            stmt.pairs.size == 1 -> {
+                val pair = stmt.pairs.single()
                 val src = renderFieldRef(pair.source)
                 val tgt = renderFieldRef(pair.target)
                 emitCallWithSizeError(
                     verb,
                     listOf(src, "$targetParam = $tgt"),
-                    rounded,
-                    onSizeError,
-                    notOnSizeError,
+                    stmt.rounded,
+                    stmt.sizeError,
                     indent,
                 )
             }
             else -> {
                 line("${pad}run {")
                 line("$pad    var sizeErr = false")
-                val roundedPart = if (rounded) ", rounded = true" else ""
-                for (pair in pairs) {
+                val roundedPart = if (stmt.rounded) ", rounded = true" else ""
+                for (pair in stmt.pairs) {
                     val s = renderFieldRef(pair.source)
                     val t = renderFieldRef(pair.target)
                     val call = "$verb($s, $targetParam = $t$roundedPart, " +
                         "onSizeError = { sizeErr = true })"
                     line("$pad    $call")
                 }
-                if (onSizeError.isNotEmpty() && notOnSizeError.isNotEmpty()) {
+                if (onErr.isNotEmpty() && notOnErr.isNotEmpty()) {
                     line("$pad    if (sizeErr) {")
-                    for (s in onSizeError) emitStatement(s, indent + 2)
+                    for (s in onErr) emitStatement(s, indent + 2)
                     line("$pad    } else {")
-                    for (s in notOnSizeError) emitStatement(s, indent + 2)
+                    for (s in notOnErr) emitStatement(s, indent + 2)
                     line("$pad    }")
-                } else if (onSizeError.isNotEmpty()) {
+                } else if (onErr.isNotEmpty()) {
                     line("$pad    if (sizeErr) {")
-                    for (s in onSizeError) emitStatement(s, indent + 2)
+                    for (s in onErr) emitStatement(s, indent + 2)
                     line("$pad    }")
                 } else {
                     line("$pad    if (!sizeErr) {")
-                    for (s in notOnSizeError) emitStatement(s, indent + 2)
+                    for (s in notOnErr) emitStatement(s, indent + 2)
                     line("$pad    }")
                 }
                 line("$pad}")
@@ -252,229 +234,72 @@ internal class StatementEmitter(
         }
     }
 
-    private fun emitAdd(stmt: StatementIr.Add, indent: Int) {
-        if (stmt.giving.isNotEmpty()) {
-            val allSources = if (stmt.toOperand != null) {
-                stmt.sources + stmt.toOperand
-            } else {
-                stmt.sources
-            }
-            if (allSources.size == 2 && stmt.giving.size == 1) {
-                val g = stmt.giving.single()
-                emitCallWithSizeError(
-                    "add",
-                    listOf(
+    private fun emitArithmetic(stmt: StatementIr.Arithmetic, indent: Int) {
+        val (verb, targetParam) = verbMeta(stmt.verb)
+        val multiSourceVerb = stmt.verb == ArithVerbIr.ADD || stmt.verb == ArithVerbIr.SUBTRACT
+        val args: List<String>
+        val rounded: Boolean
+
+        if (stmt.givingTargets.isNotEmpty()) {
+            if (stmt.verb == ArithVerbIr.ADD) {
+                val allSources = stmt.givingOperand?.let { stmt.sources + it } ?: stmt.sources
+                if (allSources.size == 2 && stmt.givingTargets.size == 1) {
+                    val g = stmt.givingTargets.single()
+                    args = listOf(
                         renderExpr(allSources[0]),
                         renderExpr(allSources[1]),
                         "giving = ${renderFieldRef(g.ref)}",
-                    ),
-                    g.rounded,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
-            } else {
-                val srcList = allSources.joinToString(", ") { renderExpr(it) }
-                val tgtList = stmt.giving.joinToString(", ") { renderArithTarget(it) }
-                emitCallWithSizeError(
-                    "add",
-                    listOf("listOf($srcList)", "giving = listOf($tgtList)"),
-                    rounded = false,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
-            }
-        } else if (stmt.sources.size == 1 && stmt.toTargets.size == 1) {
-            val t = stmt.toTargets.single()
-            emitCallWithSizeError(
-                "add",
-                listOf(renderExpr(stmt.sources.single()), "to = ${renderFieldRef(t.ref)}"),
-                t.rounded,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
-        } else {
-            val srcList = stmt.sources.joinToString(", ") { renderExpr(it) }
-            val tgtList = stmt.toTargets.joinToString(", ") { renderArithTarget(it) }
-            emitCallWithSizeError(
-                "add",
-                listOf("listOf($srcList)", "to = listOf($tgtList)"),
-                rounded = false,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
-        }
-    }
-
-    private fun emitSubtract(stmt: StatementIr.Subtract, indent: Int) {
-        if (stmt.giving.isNotEmpty()) {
-            val fromExpr = requireNotNull(stmt.fromOperand)
-            if (stmt.sources.size == 1 && stmt.giving.size == 1) {
-                val g = stmt.giving.single()
-                emitCallWithSizeError(
-                    "subtract",
-                    listOf(
-                        renderExpr(stmt.sources.single()),
-                        "from = ${renderExpr(fromExpr)}",
-                        "giving = ${renderFieldRef(g.ref)}",
-                    ),
-                    g.rounded,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
-            } else {
-                val srcList = stmt.sources.joinToString(", ") { renderExpr(it) }
-                val tgtList = stmt.giving.joinToString(", ") { renderArithTarget(it) }
-                emitCallWithSizeError(
-                    "subtract",
-                    listOf(
-                        "listOf($srcList)",
-                        "from = ${renderExpr(fromExpr)}",
-                        "giving = listOf($tgtList)",
-                    ),
-                    rounded = false,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
-            }
-        } else if (stmt.sources.size == 1 && stmt.fromTargets.size == 1) {
-            val t = stmt.fromTargets.single()
-            emitCallWithSizeError(
-                "subtract",
-                listOf(renderExpr(stmt.sources.single()), "from = ${renderFieldRef(t.ref)}"),
-                t.rounded,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
-        } else {
-            val srcList = stmt.sources.joinToString(", ") { renderExpr(it) }
-            val tgtList = stmt.fromTargets.joinToString(", ") { renderArithTarget(it) }
-            emitCallWithSizeError(
-                "subtract",
-                listOf("listOf($srcList)", "from = listOf($tgtList)"),
-                rounded = false,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
-        }
-    }
-
-    private fun emitMultiply(stmt: StatementIr.Multiply, indent: Int) {
-        if (stmt.giving.isNotEmpty()) {
-            val byExpr = requireNotNull(stmt.byOperand)
-            if (stmt.giving.size == 1) {
-                val g = stmt.giving.single()
-                emitCallWithSizeError(
-                    "multiply",
-                    listOf(
-                        renderExpr(stmt.source),
-                        "by = ${renderExpr(byExpr)}",
-                        "giving = ${renderFieldRef(g.ref)}",
-                    ),
-                    g.rounded,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
-            } else {
-                val tgtList = stmt.giving.joinToString(", ") { renderArithTarget(it) }
-                emitCallWithSizeError(
-                    "multiply",
-                    listOf(
-                        renderExpr(stmt.source),
-                        "by = ${renderExpr(byExpr)}",
-                        "giving = listOf($tgtList)",
-                    ),
-                    rounded = false,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
-            }
-        } else if (stmt.byTargets.size == 1) {
-            val t = stmt.byTargets.single()
-            emitCallWithSizeError(
-                "multiply",
-                listOf(renderExpr(stmt.source), "by = ${renderFieldRef(t.ref)}"),
-                t.rounded,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
-        } else {
-            val tgtList = stmt.byTargets.joinToString(", ") { renderArithTarget(it) }
-            emitCallWithSizeError(
-                "multiply",
-                listOf(renderExpr(stmt.source), "by = listOf($tgtList)"),
-                rounded = false,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
-        }
-    }
-
-    private fun emitDivide(stmt: StatementIr.Divide, indent: Int) {
-        val verb = if (stmt.isBy) "divideBy" else "divide"
-        val secondParam = if (stmt.isBy) "by" else "into"
-        if (stmt.giving.isNotEmpty()) {
-            val secExpr = requireNotNull(stmt.secondOperand)
-            if (stmt.giving.size == 1) {
-                val g = stmt.giving.single()
-                val args = buildList {
-                    add(renderExpr(stmt.first))
-                    add("$secondParam = ${renderExpr(secExpr)}")
-                    add("giving = ${renderFieldRef(g.ref)}")
-                    if (stmt.remainder != null) {
-                        add("remainder = { ${renderFieldRef(stmt.remainder)} }")
-                    }
+                    )
+                    rounded = g.rounded
+                } else {
+                    val srcList = allSources.joinToString(", ", transform = ::renderExpr)
+                    val tgtList =
+                        stmt.givingTargets.joinToString(", ", transform = ::renderArithTarget)
+                    args = listOf("listOf($srcList)", "giving = listOf($tgtList)")
+                    rounded = false
                 }
-                emitCallWithSizeError(
-                    verb, args, g.rounded, stmt.onSizeError, stmt.notOnSizeError, indent,
-                )
             } else {
-                val tgtList = stmt.giving.joinToString(", ") { renderArithTarget(it) }
-                emitCallWithSizeError(
-                    verb,
-                    listOf(
-                        renderExpr(stmt.first),
-                        "$secondParam = ${renderExpr(secExpr)}",
-                        "giving = listOf($tgtList)",
-                    ),
-                    rounded = false,
-                    stmt.onSizeError,
-                    stmt.notOnSizeError,
-                    indent,
-                )
+                val sec = renderExpr(requireNotNull(stmt.givingOperand))
+                if (stmt.sources.size == 1 && stmt.givingTargets.size == 1) {
+                    val g = stmt.givingTargets.single()
+                    args = buildList {
+                        add(renderExpr(stmt.sources.single()))
+                        add("$targetParam = $sec")
+                        add("giving = ${renderFieldRef(g.ref)}")
+                        stmt.remainder?.let { add("remainder = { ${renderFieldRef(it)} }") }
+                    }
+                    rounded = g.rounded
+                } else {
+                    val srcArg = if (multiSourceVerb) {
+                        "listOf(${stmt.sources.joinToString(", ", transform = ::renderExpr)})"
+                    } else {
+                        renderExpr(stmt.sources.single())
+                    }
+                    val tgtList =
+                        stmt.givingTargets.joinToString(", ", transform = ::renderArithTarget)
+                    args = listOf(srcArg, "$targetParam = $sec", "giving = listOf($tgtList)")
+                    rounded = false
+                }
             }
-        } else if (stmt.secondTargets.size == 1) {
-            val t = stmt.secondTargets.single()
-            emitCallWithSizeError(
-                verb,
-                listOf(renderExpr(stmt.first), "$secondParam = ${renderFieldRef(t.ref)}"),
-                t.rounded,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
+        } else if (stmt.sources.size == 1 && stmt.inPlaceTargets.size == 1) {
+            val t = stmt.inPlaceTargets.single()
+            args = listOf(
+                renderExpr(stmt.sources.single()),
+                "$targetParam = ${renderFieldRef(t.ref)}",
             )
+            rounded = t.rounded
         } else {
-            val tgtList = stmt.secondTargets.joinToString(", ") { renderArithTarget(it) }
-            emitCallWithSizeError(
-                verb,
-                listOf(renderExpr(stmt.first), "$secondParam = listOf($tgtList)"),
-                rounded = false,
-                stmt.onSizeError,
-                stmt.notOnSizeError,
-                indent,
-            )
+            val srcArg = if (multiSourceVerb) {
+                "listOf(${stmt.sources.joinToString(", ", transform = ::renderExpr)})"
+            } else {
+                renderExpr(stmt.sources.single())
+            }
+            val tgtList = stmt.inPlaceTargets.joinToString(", ", transform = ::renderArithTarget)
+            args = listOf(srcArg, "$targetParam = listOf($tgtList)")
+            rounded = false
         }
+
+        emitCallWithSizeError(verb, args, rounded, stmt.sizeError, indent)
     }
 
     private fun emitCompute(stmt: StatementIr.Compute, indent: Int) {
@@ -490,21 +315,12 @@ internal class StatementEmitter(
             listOf("listOf($tgtList)")
         }
         val exprCode = renderExpr(stmt.expression)
-        if (stmt.onSizeError.isEmpty() && stmt.notOnSizeError.isEmpty()) {
+        if (stmt.sizeError.isEmpty) {
             line("${pad}compute(${baseArgs.joinToString(", ")}) { $exprCode }")
         } else {
             line("${pad}compute(")
             for (a in baseArgs) line("$pad    $a,")
-            if (stmt.onSizeError.isNotEmpty()) {
-                line("$pad    onSizeError = {")
-                for (s in stmt.onSizeError) emitStatement(s, indent + 2)
-                line("$pad    },")
-            }
-            if (stmt.notOnSizeError.isNotEmpty()) {
-                line("$pad    notOnSizeError = {")
-                for (s in stmt.notOnSizeError) emitStatement(s, indent + 2)
-                line("$pad    },")
-            }
+            emitHandlerPair(stmt.sizeError, "onSizeError", "notOnSizeError", indent + 1)
             line("$pad) { $exprCode }")
         }
     }
@@ -519,16 +335,7 @@ internal class StatementEmitter(
         }
         line("$pad    into = ${renderFieldRef(stmt.into)},")
         stmt.pointer?.let { line("$pad    pointer = ${renderFieldRef(it)},") }
-        if (stmt.onOverflow.isNotEmpty()) {
-            line("$pad    onOverflow = {")
-            for (s in stmt.onOverflow) emitStatement(s, indent + 2)
-            line("$pad    },")
-        }
-        if (stmt.notOnOverflow.isNotEmpty()) {
-            line("$pad    notOnOverflow = {")
-            for (s in stmt.notOnOverflow) emitStatement(s, indent + 2)
-            line("$pad    },")
-        }
+        emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow", indent + 1)
         line("$pad)")
     }
 
@@ -548,16 +355,7 @@ internal class StatementEmitter(
         line("$pad    into = listOf($intoList),")
         stmt.pointer?.let { line("$pad    pointer = ${renderFieldRef(it)},") }
         stmt.tallying?.let { line("$pad    tallying = ${renderFieldRef(it)},") }
-        if (stmt.onOverflow.isNotEmpty()) {
-            line("$pad    onOverflow = {")
-            for (s in stmt.onOverflow) emitStatement(s, indent + 2)
-            line("$pad    },")
-        }
-        if (stmt.notOnOverflow.isNotEmpty()) {
-            line("$pad    notOnOverflow = {")
-            for (s in stmt.notOnOverflow) emitStatement(s, indent + 2)
-            line("$pad    },")
-        }
+        emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow", indent + 1)
         line("$pad)")
     }
 
@@ -646,82 +444,84 @@ internal class StatementEmitter(
     }
 
     private fun emitPerform(stmt: StatementIr.Perform, indent: Int) {
-        val pad = "    ".repeat(indent)
         val target = "::${IdentifierMapper.toKotlinIdentifier(stmt.target)}"
         val thruPart = stmt.thru?.let {
             ", thru = ::${IdentifierMapper.toKotlinIdentifier(it)}"
         } ?: ""
-        val testAfterPart = if (stmt.testAfter) ", testAfter = true" else ""
-        when {
-            stmt.varying.size == 1 -> {
-                val v = stmt.varying.single()
-                val lazy = needsLazyVarying(v)
-                line("${pad}performVarying(")
-                line("$pad    $target$thruPart,")
-                line("$pad    variable = ${wrapIfLazy(renderFieldRef(v.variable), lazy)},")
-                line("$pad    from = ${wrapIfLazy(renderExpr(v.from), lazy)},")
-                line("$pad    by = ${wrapIfLazy(renderExpr(v.by), lazy)},")
-                if (stmt.testAfter) line("$pad    testAfter = true,")
-                line("$pad    until = { ${renderExpr(v.until)} },")
-                line("$pad)")
-            }
-            stmt.varying.size > 1 -> {
-                line("${pad}performVarying(")
-                line("$pad    $target$thruPart,")
-                emitVaryingClauses(stmt.varying, pad)
-                if (stmt.testAfter) line("$pad    testAfter = true,")
-                line("$pad)")
-            }
-            stmt.until != null -> {
-                val untilCode = renderExpr(stmt.until)
-                line("${pad}performUntil($target$thruPart$testAfterPart, until = { $untilCode })")
-            }
-            stmt.times != null -> {
-                val timesCode = renderExpr(stmt.times)
-                line("${pad}performTimes($target$thruPart, times = $timesCode)")
-            }
-            else -> line("${pad}perform($target$thruPart)")
-        }
+        emitPerformControl(
+            stmt.control,
+            targetArg = "$target$thruPart",
+            body = null,
+            indent = indent,
+        )
     }
 
     private fun emitInlinePerform(stmt: StatementIr.InlinePerform, indent: Int) {
+        emitPerformControl(stmt.control, targetArg = null, body = stmt.body, indent = indent)
+    }
+
+    private fun emitPerformControl(
+        ctrl: PerformControlIr,
+        targetArg: String?,
+        body: List<StatementIr>?,
+        indent: Int,
+    ) {
         val pad = "    ".repeat(indent)
+        fun closeCall() {
+            if (body != null) {
+                line("$pad) {")
+                for (s in body) emitStatement(s, indent + 1)
+                line("$pad}")
+            } else {
+                line("$pad)")
+            }
+        }
         when {
-            stmt.varying.size == 1 -> {
-                val v = stmt.varying.single()
+            ctrl.varying.size == 1 -> {
+                val v = ctrl.varying.single()
                 val lazy = needsLazyVarying(v)
                 line("${pad}performVarying(")
+                if (targetArg != null) line("$pad    $targetArg,")
                 line("$pad    variable = ${wrapIfLazy(renderFieldRef(v.variable), lazy)},")
                 line("$pad    from = ${wrapIfLazy(renderExpr(v.from), lazy)},")
                 line("$pad    by = ${wrapIfLazy(renderExpr(v.by), lazy)},")
-                if (stmt.testAfter) line("$pad    testAfter = true,")
+                if (ctrl.testAfter) line("$pad    testAfter = true,")
                 line("$pad    until = { ${renderExpr(v.until)} },")
-                line("$pad) {")
-                for (s in stmt.body) emitStatement(s, indent + 1)
-                line("$pad}")
+                closeCall()
             }
-            stmt.varying.size > 1 -> {
+            ctrl.varying.size > 1 -> {
                 line("${pad}performVarying(")
-                emitVaryingClauses(stmt.varying, pad)
-                if (stmt.testAfter) line("$pad    testAfter = true,")
-                line("$pad) {")
-                for (s in stmt.body) emitStatement(s, indent + 1)
-                line("$pad}")
+                if (targetArg != null) line("$pad    $targetArg,")
+                emitVaryingClauses(ctrl.varying, pad)
+                if (ctrl.testAfter) line("$pad    testAfter = true,")
+                closeCall()
             }
-            stmt.times != null -> {
-                line("${pad}performTimes(${renderExpr(stmt.times)}) {")
-                for (s in stmt.body) emitStatement(s, indent + 1)
-                line("$pad}")
+            ctrl.until != null -> {
+                val untilCode = renderExpr(ctrl.until)
+                if (body != null) {
+                    val testAfterArg = if (ctrl.testAfter) "testAfter = true, " else ""
+                    line("${pad}performUntil(${testAfterArg}until = { $untilCode }) {")
+                    for (s in body) emitStatement(s, indent + 1)
+                    line("$pad}")
+                } else {
+                    val testAfterPart = if (ctrl.testAfter) ", testAfter = true" else ""
+                    line("${pad}performUntil($targetArg$testAfterPart, until = { $untilCode })")
+                }
             }
-            stmt.until != null -> {
-                val testAfterArg = if (stmt.testAfter) "testAfter = true, " else ""
-                line("${pad}performUntil(${testAfterArg}until = { ${renderExpr(stmt.until)} }) {")
-                for (s in stmt.body) emitStatement(s, indent + 1)
-                line("$pad}")
+            ctrl.times != null -> {
+                val timesCode = renderExpr(ctrl.times)
+                if (body != null) {
+                    line("${pad}performTimes($timesCode) {")
+                    for (s in body) emitStatement(s, indent + 1)
+                    line("$pad}")
+                } else {
+                    line("${pad}performTimes($targetArg, times = $timesCode)")
+                }
             }
-            else -> {
-                for (s in stmt.body) emitStatement(s, indent)
+            body != null -> {
+                for (s in body) emitStatement(s, indent)
             }
+            else -> line("${pad}perform($targetArg)")
         }
     }
 
@@ -756,21 +556,12 @@ internal class StatementEmitter(
         val pad = "    ".repeat(indent)
         val fileRef = IdentifierMapper.toKotlinIdentifier(stmt.fileName)
         val intoPart = stmt.into?.let { ", into = ${renderFieldRef(it)}" } ?: ""
-        if (stmt.atEnd.isEmpty() && stmt.notAtEnd.isEmpty()) {
+        if (stmt.atEnd.isEmpty) {
             line("${pad}read($fileRef$intoPart)")
         } else {
             line("${pad}read(")
             line("$pad    $fileRef$intoPart,")
-            if (stmt.atEnd.isNotEmpty()) {
-                line("$pad    atEnd = {")
-                for (s in stmt.atEnd) emitStatement(s, indent + 2)
-                line("$pad    },")
-            }
-            if (stmt.notAtEnd.isNotEmpty()) {
-                line("$pad    notAtEnd = {")
-                for (s in stmt.notAtEnd) emitStatement(s, indent + 2)
-                line("$pad    },")
-            }
+            emitHandlerPair(stmt.atEnd, "atEnd", "notAtEnd", indent + 1)
             line("$pad)")
         }
     }
@@ -779,32 +570,41 @@ internal class StatementEmitter(
         if (t.rounded) "target(${renderFieldRef(t.ref)}, rounded = true)"
         else "target(${renderFieldRef(t.ref)})"
 
+    private fun emitHandlerPair(
+        handlers: HandlerPairIr,
+        onName: String,
+        notOnName: String,
+        indent: Int,
+    ) {
+        val pad = "    ".repeat(indent)
+        if (handlers.on.isNotEmpty()) {
+            line("$pad$onName = {")
+            for (s in handlers.on) emitStatement(s, indent + 1)
+            line("$pad},")
+        }
+        if (handlers.notOn.isNotEmpty()) {
+            line("$pad$notOnName = {")
+            for (s in handlers.notOn) emitStatement(s, indent + 1)
+            line("$pad},")
+        }
+    }
+
     private fun emitCallWithSizeError(
         verb: String,
         baseArgs: List<String>,
         rounded: Boolean,
-        onSizeError: List<StatementIr>,
-        notOnSizeError: List<StatementIr>,
+        sizeError: HandlerPairIr,
         indent: Int,
     ) {
         val pad = "    ".repeat(indent)
         val args = baseArgs.toMutableList()
         if (rounded) args.add("rounded = true")
-        if (onSizeError.isEmpty() && notOnSizeError.isEmpty()) {
+        if (sizeError.isEmpty) {
             line("$pad$verb(${args.joinToString(", ")})")
         } else {
             line("$pad$verb(")
             for (a in args) line("$pad    $a,")
-            if (onSizeError.isNotEmpty()) {
-                line("$pad    onSizeError = {")
-                for (s in onSizeError) emitStatement(s, indent + 2)
-                line("$pad    },")
-            }
-            if (notOnSizeError.isNotEmpty()) {
-                line("$pad    notOnSizeError = {")
-                for (s in notOnSizeError) emitStatement(s, indent + 2)
-                line("$pad    },")
-            }
+            emitHandlerPair(sizeError, "onSizeError", "notOnSizeError", indent + 1)
             line("$pad)")
         }
     }

@@ -2,7 +2,9 @@ package kobalt26.transpiler.frontend
 
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.HandlerPairIr
 import kobalt26.transpiler.ir.ParagraphIr
+import kobalt26.transpiler.ir.PerformControlIr
 import kobalt26.transpiler.ir.SentenceScope
 import kobalt26.transpiler.ir.StatementIr
 import kobalt26.transpiler.ir.VaryingIr
@@ -117,7 +119,7 @@ internal class ProcedureDivisionParser(
         optionalLead: String,
         keyword: String,
         endKeyword: String,
-    ): Pair<List<StatementIr>, List<StatementIr>> {
+    ): HandlerPairIr {
         var positive = emptyList<StatementIr>()
         var negative = emptyList<StatementIr>()
         while (!scanner.eof && !scanner.isSymbol(".")) {
@@ -140,7 +142,7 @@ internal class ProcedureDivisionParser(
             }
             break
         }
-        return positive to negative
+        return HandlerPairIr(positive, negative)
     }
 
     internal fun parseStatementsUntil(vararg terminators: String): List<StatementIr> {
@@ -288,14 +290,7 @@ internal class ProcedureDivisionParser(
         return StatementIr.Evaluate(subject, branches, otherBranch)
     }
 
-    private data class PerformControl(
-        val testAfter: Boolean = false,
-        val times: ExprIr? = null,
-        val varying: List<VaryingIr> = emptyList(),
-        val until: ExprIr? = null,
-    )
-
-    private fun parsePerformControl(): PerformControl {
+    private fun parsePerformControl(): PerformControlIr {
         val testAfter = parseTestClause()
         var times: ExprIr? = null
         var varying: List<VaryingIr> = emptyList()
@@ -308,7 +303,7 @@ internal class ProcedureDivisionParser(
                 scanner.consume("TIMES")
             }
         }
-        return PerformControl(testAfter, times, varying, until)
+        return PerformControlIr(times, varying, until, testAfter)
     }
 
     private fun parsePerform(): StatementIr {
@@ -320,13 +315,7 @@ internal class ProcedureDivisionParser(
             val ctrl = parsePerformControl()
             val body = parseStatementsUntil("END-PERFORM")
             scanner.consume("END-PERFORM")
-            return StatementIr.InlinePerform(
-                times = ctrl.times,
-                varying = ctrl.varying,
-                until = ctrl.until,
-                testAfter = ctrl.testAfter,
-                body = body,
-            )
+            return StatementIr.InlinePerform(control = ctrl, body = body)
         }
         val target = scanner.consume(CobolTokenType.WORD).text
         val thru = if (scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH")) {
@@ -334,10 +323,7 @@ internal class ProcedureDivisionParser(
         } else {
             null
         }
-        val ctrl = parsePerformControl()
-        return StatementIr.Perform(
-            target, thru, ctrl.times, ctrl.varying, ctrl.until, ctrl.testAfter,
-        )
+        return StatementIr.Perform(target, thru, parsePerformControl())
     }
 
     private fun parseTestClause(): Boolean {

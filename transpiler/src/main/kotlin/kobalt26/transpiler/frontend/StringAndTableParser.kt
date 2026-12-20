@@ -41,9 +41,9 @@ internal class StringAndTableParser(
         } else {
             null
         }
-        val (onOverflow, notOnOverflow) = proc.parseConditionalPair("ON", "OVERFLOW", "END-STRING")
+        val overflow = proc.parseConditionalPair("ON", "OVERFLOW", "END-STRING")
         scanner.tryConsume("END-STRING")
-        return StatementIr.StringStmt(parts, into, pointer, onOverflow, notOnOverflow)
+        return StatementIr.StringStmt(parts, into, pointer, overflow)
     }
 
     fun parseUnstring(): StatementIr.UnstringStmt {
@@ -77,12 +77,9 @@ internal class StringAndTableParser(
                 else -> break
             }
         }
-        val (onOverflow, notOnOverflow) =
-            proc.parseConditionalPair("ON", "OVERFLOW", "END-UNSTRING")
+        val overflow = proc.parseConditionalPair("ON", "OVERFLOW", "END-UNSTRING")
         scanner.tryConsume("END-UNSTRING")
-        return StatementIr.UnstringStmt(
-            source, delimiters, into, pointer, tallying, onOverflow, notOnOverflow,
-        )
+        return StatementIr.UnstringStmt(source, delimiters, into, pointer, tallying, overflow)
     }
 
     fun parseInspect(): StatementIr.InspectStmt {

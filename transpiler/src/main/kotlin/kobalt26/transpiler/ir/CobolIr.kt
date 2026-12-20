@@ -144,6 +144,13 @@ data class VaryingIr(
     val until: ExprIr,
 )
 
+data class PerformControlIr(
+    val times: ExprIr? = null,
+    val varying: List<VaryingIr> = emptyList(),
+    val until: ExprIr? = null,
+    val testAfter: Boolean = false,
+)
+
 data class WhenBranchIr(
     val match: ExprIr,
     val body: List<StatementIr>,
@@ -153,6 +160,26 @@ data class CorrPairIr(
     val source: FieldRefIr,
     val target: FieldRefIr,
 )
+
+enum class ArithVerbIr {
+    ADD,
+    SUBTRACT,
+    MULTIPLY,
+    DIVIDE_INTO,
+    DIVIDE_BY,
+}
+
+data class HandlerPairIr(
+    val on: List<StatementIr> = emptyList(),
+    val notOn: List<StatementIr> = emptyList(),
+) {
+    val isEmpty: Boolean get() = on.isEmpty() && notOn.isEmpty()
+
+    fun statementLists(): List<List<StatementIr>> = listOf(on, notOn)
+
+    fun map(transform: (StatementIr) -> StatementIr): HandlerPairIr =
+        if (isEmpty) this else HandlerPairIr(on.map(transform), notOn.map(transform))
+}
 
 sealed interface StatementIr {
     fun childStatementLists(): List<List<StatementIr>> = emptyList()
@@ -167,76 +194,34 @@ sealed interface StatementIr {
         val targets: List<FieldRefIr>,
         val pairs: List<CorrPairIr> = emptyList(),
     ) : StatementIr
-    data class Add(
+    data class Arithmetic(
+        val verb: ArithVerbIr,
         val sources: List<ExprIr>,
-        val toTargets: List<ArithTargetIr> = emptyList(),
-        val toOperand: ExprIr? = null,
-        val giving: List<ArithTargetIr> = emptyList(),
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
-    ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
-    }
-    data class AddCorresponding(
-        val source: FieldRefIr,
-        val target: FieldRefIr,
-        val rounded: Boolean = false,
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
-        val pairs: List<CorrPairIr> = emptyList(),
-    ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
-    }
-    data class Subtract(
-        val sources: List<ExprIr>,
-        val fromTargets: List<ArithTargetIr> = emptyList(),
-        val fromOperand: ExprIr? = null,
-        val giving: List<ArithTargetIr> = emptyList(),
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
-    ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
-    }
-    data class SubtractCorresponding(
-        val source: FieldRefIr,
-        val target: FieldRefIr,
-        val rounded: Boolean = false,
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
-        val pairs: List<CorrPairIr> = emptyList(),
-    ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
-    }
-    data class Multiply(
-        val source: ExprIr,
-        val byTargets: List<ArithTargetIr> = emptyList(),
-        val byOperand: ExprIr? = null,
-        val giving: List<ArithTargetIr> = emptyList(),
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
-    ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
-    }
-    data class Divide(
-        val first: ExprIr,
-        val secondTargets: List<ArithTargetIr> = emptyList(),
-        val secondOperand: ExprIr? = null,
-        val isBy: Boolean,
-        val giving: List<ArithTargetIr> = emptyList(),
+        val inPlaceTargets: List<ArithTargetIr> = emptyList(),
+        val givingOperand: ExprIr? = null,
+        val givingTargets: List<ArithTargetIr> = emptyList(),
         val remainder: FieldRefIr? = null,
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
+        val sizeError: HandlerPairIr = HandlerPairIr(),
     ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
+        override fun childStatementLists() = sizeError.statementLists()
+    }
+    data class ArithCorresponding(
+        val verb: ArithVerbIr,
+        val source: FieldRefIr,
+        val target: FieldRefIr,
+        val rounded: Boolean = false,
+        val sizeError: HandlerPairIr = HandlerPairIr(),
+        val pairs: List<CorrPairIr> = emptyList(),
+    ) : StatementIr {
+        override fun childStatementLists() = sizeError.statementLists()
     }
     data class Initialize(val targets: List<FieldRefIr>) : StatementIr
     data class Compute(
         val targets: List<ArithTargetIr>,
         val expression: ExprIr,
-        val onSizeError: List<StatementIr> = emptyList(),
-        val notOnSizeError: List<StatementIr> = emptyList(),
+        val sizeError: HandlerPairIr = HandlerPairIr(),
     ) : StatementIr {
-        override fun childStatementLists() = listOf(onSizeError, notOnSizeError)
+        override fun childStatementLists() = sizeError.statementLists()
     }
     data class SetTrue(val targets: List<FieldRefIr>) : StatementIr
     data class SetIndex(
@@ -248,10 +233,9 @@ sealed interface StatementIr {
         val parts: List<StringPartIr>,
         val into: FieldRefIr,
         val pointer: FieldRefIr? = null,
-        val onOverflow: List<StatementIr> = emptyList(),
-        val notOnOverflow: List<StatementIr> = emptyList(),
+        val overflow: HandlerPairIr = HandlerPairIr(),
     ) : StatementIr {
-        override fun childStatementLists() = listOf(onOverflow, notOnOverflow)
+        override fun childStatementLists() = overflow.statementLists()
     }
     data class UnstringStmt(
         val source: ExprIr,
@@ -259,10 +243,9 @@ sealed interface StatementIr {
         val into: List<FieldRefIr>,
         val pointer: FieldRefIr? = null,
         val tallying: FieldRefIr? = null,
-        val onOverflow: List<StatementIr> = emptyList(),
-        val notOnOverflow: List<StatementIr> = emptyList(),
+        val overflow: HandlerPairIr = HandlerPairIr(),
     ) : StatementIr {
-        override fun childStatementLists() = listOf(onOverflow, notOnOverflow)
+        override fun childStatementLists() = overflow.statementLists()
     }
     data class InspectStmt(
         val target: FieldRefIr,
@@ -296,16 +279,10 @@ sealed interface StatementIr {
     data class Perform(
         val target: String,
         val thru: String? = null,
-        val times: ExprIr? = null,
-        val varying: List<VaryingIr> = emptyList(),
-        val until: ExprIr? = null,
-        val testAfter: Boolean = false,
+        val control: PerformControlIr = PerformControlIr(),
     ) : StatementIr
     data class InlinePerform(
-        val times: ExprIr? = null,
-        val varying: List<VaryingIr> = emptyList(),
-        val until: ExprIr? = null,
-        val testAfter: Boolean = false,
+        val control: PerformControlIr = PerformControlIr(),
         val body: List<StatementIr>,
     ) : StatementIr {
         override fun childStatementLists() = listOf(body)
@@ -314,10 +291,9 @@ sealed interface StatementIr {
     data class Read(
         val fileName: String,
         val into: FieldRefIr? = null,
-        val atEnd: List<StatementIr> = emptyList(),
-        val notAtEnd: List<StatementIr> = emptyList(),
+        val atEnd: HandlerPairIr = HandlerPairIr(),
     ) : StatementIr {
-        override fun childStatementLists() = listOf(atEnd, notAtEnd)
+        override fun childStatementLists() = atEnd.statementLists()
     }
     data class Write(
         val record: FieldRefIr,

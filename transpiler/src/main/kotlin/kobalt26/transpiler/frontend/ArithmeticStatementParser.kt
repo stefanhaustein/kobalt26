@@ -1,7 +1,9 @@
 package kobalt26.transpiler.frontend
 
 import kobalt26.transpiler.ir.ArithTargetIr
+import kobalt26.transpiler.ir.ArithVerbIr
 import kobalt26.transpiler.ir.ExprIr
+import kobalt26.transpiler.ir.HandlerPairIr
 import kobalt26.transpiler.ir.StatementIr
 
 internal class ArithmeticStatementParser(
@@ -20,13 +22,7 @@ internal class ArithmeticStatementParser(
     fun parseAdd(): StatementIr {
         scanner.consume("ADD")
         if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
-            val source = expr.parseFieldRef()
-            scanner.consume("TO")
-            val target = expr.parseFieldRef()
-            val rounded = scanner.tryConsume("ROUNDED")
-            val (onErr, notOnErr) = parseSizeErrorClauses("END-ADD")
-            scanner.tryConsume("END-ADD")
-            return StatementIr.AddCorresponding(source, target, rounded, onErr, notOnErr)
+            return parseCorresponding(ArithVerbIr.ADD, "TO", "END-ADD")
         }
         val sources = mutableListOf<ExprIr>()
         while (!scanner.eof && !scanner.isWord("TO") && !scanner.isWord("GIVING")) {
@@ -39,23 +35,22 @@ internal class ArithmeticStatementParser(
                 ArithTail(givingTargets = parseArithTargets("ON", "SIZE", "NOT", "END-ADD"))
             else -> throw scanner.exception("Expected TO or GIVING in ADD")
         }
-        val (onErr, notOnErr) = parseSizeErrorClauses("END-ADD")
+        val sizeError = parseSizeErrorClauses("END-ADD")
         scanner.tryConsume("END-ADD")
-        return StatementIr.Add(
-            sources, tail.inPlaceTargets, tail.givingOperand, tail.givingTargets, onErr, notOnErr,
+        return StatementIr.Arithmetic(
+            verb = ArithVerbIr.ADD,
+            sources = sources,
+            inPlaceTargets = tail.inPlaceTargets,
+            givingOperand = tail.givingOperand,
+            givingTargets = tail.givingTargets,
+            sizeError = sizeError,
         )
     }
 
     fun parseSubtract(): StatementIr {
         scanner.consume("SUBTRACT")
         if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
-            val source = expr.parseFieldRef()
-            scanner.consume("FROM")
-            val target = expr.parseFieldRef()
-            val rounded = scanner.tryConsume("ROUNDED")
-            val (onErr, notOnErr) = parseSizeErrorClauses("END-SUBTRACT")
-            scanner.tryConsume("END-SUBTRACT")
-            return StatementIr.SubtractCorresponding(source, target, rounded, onErr, notOnErr)
+            return parseCorresponding(ArithVerbIr.SUBTRACT, "FROM", "END-SUBTRACT")
         }
         val sources = mutableListOf<ExprIr>()
         while (!scanner.eof && !scanner.isWord("FROM")) {
@@ -63,48 +58,57 @@ internal class ArithmeticStatementParser(
         }
         scanner.consume("FROM")
         val tail = parseGivingOrInPlace("SUBTRACT FROM", "ON", "SIZE", "NOT", "END-SUBTRACT")
-        val (onErr, notOnErr) = parseSizeErrorClauses("END-SUBTRACT")
+        val sizeError = parseSizeErrorClauses("END-SUBTRACT")
         scanner.tryConsume("END-SUBTRACT")
-        return StatementIr.Subtract(
-            sources, tail.inPlaceTargets, tail.givingOperand, tail.givingTargets, onErr, notOnErr,
+        return StatementIr.Arithmetic(
+            verb = ArithVerbIr.SUBTRACT,
+            sources = sources,
+            inPlaceTargets = tail.inPlaceTargets,
+            givingOperand = tail.givingOperand,
+            givingTargets = tail.givingTargets,
+            sizeError = sizeError,
         )
     }
 
-    fun parseMultiply(): StatementIr.Multiply {
+    fun parseMultiply(): StatementIr.Arithmetic {
         scanner.consume("MULTIPLY")
         val source = expr.parseAtomExpr()
         scanner.consume("BY")
         val tail = parseGivingOrInPlace("MULTIPLY BY", "ON", "SIZE", "NOT", "END-MULTIPLY")
-        val (onErr, notOnErr) = parseSizeErrorClauses("END-MULTIPLY")
+        val sizeError = parseSizeErrorClauses("END-MULTIPLY")
         scanner.tryConsume("END-MULTIPLY")
-        return StatementIr.Multiply(
-            source, tail.inPlaceTargets, tail.givingOperand, tail.givingTargets, onErr, notOnErr,
+        return StatementIr.Arithmetic(
+            verb = ArithVerbIr.MULTIPLY,
+            sources = listOf(source),
+            inPlaceTargets = tail.inPlaceTargets,
+            givingOperand = tail.givingOperand,
+            givingTargets = tail.givingTargets,
+            sizeError = sizeError,
         )
     }
 
-    fun parseDivide(): StatementIr.Divide {
+    fun parseDivide(): StatementIr.Arithmetic {
         scanner.consume("DIVIDE")
         val first = expr.parseAtomExpr()
-        val isBy = when {
-            scanner.tryConsume("INTO") -> false
-            scanner.tryConsume("BY") -> true
+        val verb = when {
+            scanner.tryConsume("INTO") -> ArithVerbIr.DIVIDE_INTO
+            scanner.tryConsume("BY") -> ArithVerbIr.DIVIDE_BY
             else -> throw scanner.exception("Expected INTO or BY in DIVIDE")
         }
         val tail = parseGivingOrInPlace(
             "DIVIDE INTO", "REMAINDER", "ON", "SIZE", "NOT", "END-DIVIDE",
         )
         val remainder = if (scanner.tryConsume("REMAINDER")) expr.parseFieldRef() else null
-        val (onErr, notOnErr) = parseSizeErrorClauses("END-DIVIDE")
+        val sizeError = parseSizeErrorClauses("END-DIVIDE")
         scanner.tryConsume("END-DIVIDE")
-        return StatementIr.Divide(
-            first = first,
-            secondTargets = tail.inPlaceTargets,
-            secondOperand = tail.givingOperand,
-            isBy = isBy,
-            giving = tail.givingTargets,
+        return StatementIr.Arithmetic(
+            verb = verb,
+            sources = listOf(first),
+            inPlaceTargets = tail.inPlaceTargets,
+            givingOperand = tail.givingOperand,
+            givingTargets = tail.givingTargets,
             remainder = remainder,
-            onSizeError = onErr,
-            notOnSizeError = notOnErr,
+            sizeError = sizeError,
         )
     }
 
@@ -118,9 +122,23 @@ internal class ArithmeticStatementParser(
         }
         scanner.consume("=")
         val expression = expr.parseExpr()
-        val (onErr, notOnErr) = parseSizeErrorClauses("END-COMPUTE")
+        val sizeError = parseSizeErrorClauses("END-COMPUTE")
         scanner.tryConsume("END-COMPUTE")
-        return StatementIr.Compute(targets, expression, onErr, notOnErr)
+        return StatementIr.Compute(targets, expression, sizeError)
+    }
+
+    private fun parseCorresponding(
+        verb: ArithVerbIr,
+        prep: String,
+        endKeyword: String,
+    ): StatementIr.ArithCorresponding {
+        val source = expr.parseFieldRef()
+        scanner.consume(prep)
+        val target = expr.parseFieldRef()
+        val rounded = scanner.tryConsume("ROUNDED")
+        val sizeError = parseSizeErrorClauses(endKeyword)
+        scanner.tryConsume(endKeyword)
+        return StatementIr.ArithCorresponding(verb, source, target, rounded, sizeError)
     }
 
     private fun parseArithTargets(vararg stopWords: String): List<ArithTargetIr> =
@@ -144,9 +162,7 @@ internal class ArithmeticStatementParser(
         }
     }
 
-    private fun parseSizeErrorClauses(
-        endKeyword: String,
-    ): Pair<List<StatementIr>, List<StatementIr>> {
+    private fun parseSizeErrorClauses(endKeyword: String): HandlerPairIr {
         var onErr = emptyList<StatementIr>()
         var notOnErr = emptyList<StatementIr>()
         val stopSet = arrayOf(
@@ -183,6 +199,6 @@ internal class ArithmeticStatementParser(
             }
             break
         }
-        return onErr to notOnErr
+        return HandlerPairIr(onErr, notOnErr)
     }
 }

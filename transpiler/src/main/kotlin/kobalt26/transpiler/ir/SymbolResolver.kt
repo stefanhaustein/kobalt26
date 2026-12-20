@@ -180,6 +180,19 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
     private fun resolveTarget(t: ArithTargetIr): ArithTargetIr = t.copy(ref = resolveRef(t.ref))
 
+    private fun resolvePerformControl(ctrl: PerformControlIr): PerformControlIr = ctrl.copy(
+        times = ctrl.times?.let(::resolveExpr),
+        varying = ctrl.varying.map { v ->
+            v.copy(
+                variable = resolveRef(v.variable),
+                from = resolveExpr(v.from),
+                by = resolveExpr(v.by),
+                until = resolveExpr(v.until),
+            )
+        },
+        until = ctrl.until?.let(::resolveExpr),
+    )
+
     private fun matchesQualifiers(path: List<String>, qualifiers: List<String>): Boolean {
         // COBOL qualifiers go innermost to outermost: A OF B OF C -> path contains C ... B ... A
         var searchIdx = path.size - 2
@@ -272,67 +285,29 @@ class SymbolResolver(private val program: CobolProgramIr) {
             }
             stmt.copy(source = resolvedSrc, targets = resolvedTargets, pairs = pairs)
         }
-        is StatementIr.Add -> stmt.copy(
+        is StatementIr.Arithmetic -> stmt.copy(
             sources = stmt.sources.map(::resolveExpr),
-            toTargets = stmt.toTargets.map(::resolveTarget),
-            toOperand = stmt.toOperand?.let(::resolveExpr),
-            giving = stmt.giving.map(::resolveTarget),
-            onSizeError = stmt.onSizeError.map(::resolveStatement),
-            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
-        )
-        is StatementIr.AddCorresponding -> {
-            val resolvedSrc = resolveRef(stmt.source)
-            val resolvedTarget = resolveRef(stmt.target)
-            stmt.copy(
-                source = resolvedSrc,
-                target = resolvedTarget,
-                onSizeError = stmt.onSizeError.map(::resolveStatement),
-                notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
-                pairs = findCorrespondingPairs(resolvedSrc, resolvedTarget, numericOnly = true),
-            )
-        }
-        is StatementIr.Subtract -> stmt.copy(
-            sources = stmt.sources.map(::resolveExpr),
-            fromTargets = stmt.fromTargets.map(::resolveTarget),
-            fromOperand = stmt.fromOperand?.let(::resolveExpr),
-            giving = stmt.giving.map(::resolveTarget),
-            onSizeError = stmt.onSizeError.map(::resolveStatement),
-            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
-        )
-        is StatementIr.SubtractCorresponding -> {
-            val resolvedSrc = resolveRef(stmt.source)
-            val resolvedTarget = resolveRef(stmt.target)
-            stmt.copy(
-                source = resolvedSrc,
-                target = resolvedTarget,
-                onSizeError = stmt.onSizeError.map(::resolveStatement),
-                notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
-                pairs = findCorrespondingPairs(resolvedSrc, resolvedTarget, numericOnly = true),
-            )
-        }
-        is StatementIr.Multiply -> stmt.copy(
-            source = resolveExpr(stmt.source),
-            byTargets = stmt.byTargets.map(::resolveTarget),
-            byOperand = stmt.byOperand?.let(::resolveExpr),
-            giving = stmt.giving.map(::resolveTarget),
-            onSizeError = stmt.onSizeError.map(::resolveStatement),
-            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
-        )
-        is StatementIr.Divide -> stmt.copy(
-            first = resolveExpr(stmt.first),
-            secondTargets = stmt.secondTargets.map(::resolveTarget),
-            secondOperand = stmt.secondOperand?.let(::resolveExpr),
-            giving = stmt.giving.map(::resolveTarget),
+            inPlaceTargets = stmt.inPlaceTargets.map(::resolveTarget),
+            givingOperand = stmt.givingOperand?.let(::resolveExpr),
+            givingTargets = stmt.givingTargets.map(::resolveTarget),
             remainder = stmt.remainder?.let(::resolveRef),
-            onSizeError = stmt.onSizeError.map(::resolveStatement),
-            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
+            sizeError = stmt.sizeError.map(::resolveStatement),
         )
+        is StatementIr.ArithCorresponding -> {
+            val resolvedSrc = resolveRef(stmt.source)
+            val resolvedTarget = resolveRef(stmt.target)
+            stmt.copy(
+                source = resolvedSrc,
+                target = resolvedTarget,
+                sizeError = stmt.sizeError.map(::resolveStatement),
+                pairs = findCorrespondingPairs(resolvedSrc, resolvedTarget, numericOnly = true),
+            )
+        }
         is StatementIr.Initialize -> stmt.copy(targets = stmt.targets.map(::resolveRef))
         is StatementIr.Compute -> stmt.copy(
             targets = stmt.targets.map(::resolveTarget),
             expression = resolveExpr(stmt.expression),
-            onSizeError = stmt.onSizeError.map(::resolveStatement),
-            notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
+            sizeError = stmt.sizeError.map(::resolveStatement),
         )
         is StatementIr.SetTrue -> {
             val resolved = stmt.targets.map(::resolveRef)
@@ -352,8 +327,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
             },
             into = resolveRef(stmt.into),
             pointer = stmt.pointer?.let(::resolveRef),
-            onOverflow = stmt.onOverflow.map(::resolveStatement),
-            notOnOverflow = stmt.notOnOverflow.map(::resolveStatement),
+            overflow = stmt.overflow.map(::resolveStatement),
         )
         is StatementIr.UnstringStmt -> stmt.copy(
             source = resolveExpr(stmt.source),
@@ -361,8 +335,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
             into = stmt.into.map(::resolveRef),
             pointer = stmt.pointer?.let(::resolveRef),
             tallying = stmt.tallying?.let(::resolveRef),
-            onOverflow = stmt.onOverflow.map(::resolveStatement),
-            notOnOverflow = stmt.notOnOverflow.map(::resolveStatement),
+            overflow = stmt.overflow.map(::resolveStatement),
         )
         is StatementIr.InspectStmt -> stmt.copy(
             target = resolveRef(stmt.target),
@@ -446,36 +419,15 @@ class SymbolResolver(private val program: CobolProgramIr) {
             },
             otherBranch = stmt.otherBranch.map(::resolveStatement),
         )
-        is StatementIr.Perform -> stmt.copy(
-            times = stmt.times?.let(::resolveExpr),
-            varying = stmt.varying.map { v ->
-                v.copy(
-                    variable = resolveRef(v.variable),
-                    from = resolveExpr(v.from),
-                    by = resolveExpr(v.by),
-                    until = resolveExpr(v.until),
-                )
-            },
-            until = stmt.until?.let(::resolveExpr),
-        )
+        is StatementIr.Perform -> stmt.copy(control = resolvePerformControl(stmt.control))
         is StatementIr.InlinePerform -> stmt.copy(
-            times = stmt.times?.let(::resolveExpr),
-            varying = stmt.varying.map { v ->
-                v.copy(
-                    variable = resolveRef(v.variable),
-                    from = resolveExpr(v.from),
-                    by = resolveExpr(v.by),
-                    until = resolveExpr(v.until),
-                )
-            },
-            until = stmt.until?.let(::resolveExpr),
+            control = resolvePerformControl(stmt.control),
             body = stmt.body.map(::resolveStatement),
         )
         is StatementIr.Open, is StatementIr.Close -> stmt
         is StatementIr.Read -> stmt.copy(
             into = stmt.into?.let(::resolveRef),
             atEnd = stmt.atEnd.map(::resolveStatement),
-            notAtEnd = stmt.notAtEnd.map(::resolveStatement),
         )
         is StatementIr.Write -> stmt.copy(
             record = resolveRef(stmt.record),

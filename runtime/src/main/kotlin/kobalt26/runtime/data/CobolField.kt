@@ -32,6 +32,14 @@ class CobolField(
         }
     }
 
+    override fun initializeDefault() {
+        ensureBound()
+        when (pic.category) {
+            PicCategory.NUMERIC -> assignDecimal(BigDecimal.ZERO)
+            PicCategory.ALPHANUMERIC, PicCategory.NUMERIC_EDITED -> assignFigurative(FigurativeConstant.SPACES)
+        }
+    }
+
     fun stringValue(): String {
         ensureBound()
         return encoding.decode(buffer, absoluteOffset, byteLength)
@@ -60,7 +68,7 @@ class CobolField(
                 val encoded = encoding.encode(value)
                 writeRawBytes(encoded, 0, encoded.size)
             }
-            PicCategory.NUMERIC -> {
+            PicCategory.NUMERIC, PicCategory.NUMERIC_EDITED -> {
                 val trimmed = value.trim()
                 val dec = if (trimmed.isEmpty()) BigDecimal.ZERO else BigDecimal(trimmed)
                 assignDecimal(dec)
@@ -70,7 +78,9 @@ class CobolField(
 
     fun assignFigurative(constant: FigurativeConstant) {
         ensureBound()
-        if (constant == FigurativeConstant.ZEROS && pic.category == PicCategory.NUMERIC) {
+        if (constant == FigurativeConstant.ZEROS
+            && (pic.category == PicCategory.NUMERIC || pic.category == PicCategory.NUMERIC_EDITED)
+        ) {
             assignDecimal(BigDecimal.ZERO)
             return
         }
@@ -91,6 +101,12 @@ class CobolField(
         ensureBound()
         if (pic.category == PicCategory.ALPHANUMERIC) {
             assignString(value.toPlainString())
+            return false
+        }
+        if (pic.category == PicCategory.NUMERIC_EDITED) {
+            val formatted = pic.formatEdited(value, rounded, onSizeError) ?: return true
+            val encoded = encoding.encode(formatted)
+            writeRawBytes(encoded, 0, encoded.size)
             return false
         }
 
@@ -124,7 +140,7 @@ class CobolField(
 
     override fun displayString(): String {
         ensureBound()
-        if (pic.category == PicCategory.ALPHANUMERIC) {
+        if (pic.category == PicCategory.ALPHANUMERIC || pic.category == PicCategory.NUMERIC_EDITED) {
             return stringValue()
         }
         val d = decimal()

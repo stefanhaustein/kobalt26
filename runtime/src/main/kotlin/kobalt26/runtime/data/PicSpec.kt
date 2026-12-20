@@ -1,5 +1,9 @@
 package kobalt26.runtime.data
 
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+
 enum class Usage {
     DISPLAY,
     COMP,
@@ -13,6 +17,38 @@ val COMP_3: Usage = Usage.COMP_3
 enum class PicCategory {
     ALPHANUMERIC,
     NUMERIC,
+    NUMERIC_EDITED,
+}
+
+enum class EditTokenKind {
+    DIGIT_9,
+    DIGIT_Z,
+    DIGIT_STAR,
+    FLOAT_LEAD,
+    FLOAT_DIGIT,
+    DECIMAL_POINT,
+    IMPLIED_V,
+    COMMA,
+    SLASH,
+    SPACE_B,
+    ZERO_INSERT,
+    FIXED_PLUS,
+    FIXED_MINUS,
+    FIXED_CURRENCY,
+    CR,
+    DB,
+}
+
+data class EditToken(
+    val kind: EditTokenKind,
+    val symbol: Char = ' ',
+) {
+    val width: Int
+        get() = when (kind) {
+            EditTokenKind.IMPLIED_V -> 0
+            EditTokenKind.CR, EditTokenKind.DB -> 2
+            else -> 1
+        }
 }
 
 data class PicSpec(
@@ -23,12 +59,16 @@ data class PicSpec(
     val integerDigits: Int,
     val fractionalDigits: Int,
     val charLength: Int,
+    val editTokens: List<EditToken> = emptyList(),
+    val floatingChar: Char? = null,
+    val blankWhenZero: Boolean = false,
 ) {
     val totalDigits: Int get() = integerDigits + fractionalDigits
 
     val byteLength: Int
         get() = when (category) {
             PicCategory.ALPHANUMERIC -> charLength
+            PicCategory.NUMERIC_EDITED -> editTokens.sumOf { it.width }
             PicCategory.NUMERIC -> when (usage) {
                 Usage.DISPLAY -> totalDigits
                 Usage.COMP_3 -> (totalDigits / 2) + 1
@@ -43,59 +83,214 @@ data class PicSpec(
             }
         }
 
+    fun formatEdited(
+        value: BigDecimal,
+        rounded: Boolean,
+        onSizeError: (() -> Unit)?,
+    ): String? {
+        require(category == PicCategory.NUMERIC_EDITED) { "PIC '$raw' is not numeric-edited" }
+        val mode = if (rounded) RoundingMode.HALF_UP else RoundingMode.DOWN
+        var scaled = value.setScale(fractionalDigits, mode)
+        if (!signed) {
+            scaled = scaled.abs()
+        }
+        val negative = signed && scaled.signum() < 0
+        var unscaled = scaled.unscaledValue().abs()
+        val limit = BigInteger.TEN.pow(totalDigits)
+
+        if (unscaled >= limit) {
+            if (onSizeError != null) {
+                onSizeError()
+                return null
+            }
+            unscaled = unscaled.mod(limit)
+        }
+
+        val isZero = unscaled == BigInteger.ZERO
+        val hasFixedDigit9 = editTokens.any { it.kind == EditTokenKind.DIGIT_9 }
+        val hasCheckProtect = editTokens.any { it.kind == EditTokenKind.DIGIT_STAR }
+        if (isZero && (blankWhenZero || (!hasFixedDigit9 && !hasCheckProtect))) {
+            return " ".repeat(byteLength)
+        }
+        if (isZero && !hasFixedDigit9 && hasCheckProtect) {
+            return buildString(byteLength) {
+                for (tok in editTokens) {
+                    when (tok.kind) {
+                        EditTokenKind.DECIMAL_POINT -> append('.')
+                        EditTokenKind.IMPLIED_V -> {}
+                        EditTokenKind.CR, EditTokenKind.DB -> append("  ")
+                        EditTokenKind.FIXED_CURRENCY -> append('$')
+                        else -> append('*')
+                    }
+                }
+            }
+        }
+
+        val allDigits = unscaled.toString().padStart(totalDigits, '0')
+        val intDigits = allDigits.substring(0, integerDigits)
+        val fracDigits = allDigits.substring(integerDigits)
+
+        val out = CharArray(byteLength) { ' ' }
+        var outPos = 0
+        var intIdx = 0
+        var fracIdx = 0
+        var inFraction = false
+        var significant = false
+        val suppressFill = if (hasCheckProtect) '*' else ' '
+        val floatSignChar: Char? = when (floatingChar) {
+            '+' -> if (negative) '-' else '+'
+            '-' -> if (negative) '-' else ' '
+            '$' -> '$'
+            else -> null
+        }
+        var floatPlaced = false
+
+        fun placeFloatBefore(pos: Int) {
+            if (floatSignChar != null && !floatPlaced) {
+                if (pos > 0) {
+                    out[pos - 1] = floatSignChar
+                }
+                floatPlaced = true
+            }
+        }
+
+        for (tok in editTokens) {
+            when (tok.kind) {
+                EditTokenKind.IMPLIED_V -> {
+                    inFraction = true
+                }
+                EditTokenKind.DECIMAL_POINT -> {
+                    if (!significant && floatSignChar != null && !floatPlaced) {
+                        placeFloatBefore(outPos)
+                    }
+                    out[outPos++] = '.'
+                    inFraction = true
+                }
+                EditTokenKind.DIGIT_9 -> {
+                    if (!inFraction) {
+                        val d = intDigits[intIdx++]
+                        if (!significant) {
+                            placeFloatBefore(outPos)
+                            significant = true
+                        }
+                        out[outPos++] = d
+                    } else {
+                        out[outPos++] = fracDigits[fracIdx++]
+                    }
+                }
+                EditTokenKind.DIGIT_Z, EditTokenKind.DIGIT_STAR -> {
+                    val fill = if (tok.kind == EditTokenKind.DIGIT_STAR) '*' else ' '
+                    if (!inFraction) {
+                        val d = intDigits[intIdx++]
+                        if (d != '0') significant = true
+                        out[outPos++] = if (significant) d else fill
+                    } else {
+                        val d = fracDigits[fracIdx++]
+                        out[outPos++] = if (isZero) fill else d
+                    }
+                }
+                EditTokenKind.FLOAT_LEAD -> {
+                    out[outPos++] = ' '
+                }
+                EditTokenKind.FLOAT_DIGIT -> {
+                    if (!inFraction) {
+                        val d = intDigits[intIdx++]
+                        if (d != '0' && !significant) {
+                            placeFloatBefore(outPos)
+                            significant = true
+                        }
+                        out[outPos++] = if (significant) d else ' '
+                    } else {
+                        out[outPos++] = fracDigits[fracIdx++]
+                    }
+                }
+                EditTokenKind.COMMA -> {
+                    out[outPos++] = if (significant) ',' else suppressFill
+                }
+                EditTokenKind.SLASH -> {
+                    out[outPos++] = '/'
+                }
+                EditTokenKind.SPACE_B -> {
+                    out[outPos++] = ' '
+                }
+                EditTokenKind.ZERO_INSERT -> {
+                    out[outPos++] = '0'
+                }
+                EditTokenKind.FIXED_PLUS -> {
+                    out[outPos++] = if (negative) '-' else '+'
+                }
+                EditTokenKind.FIXED_MINUS -> {
+                    out[outPos++] = if (negative) '-' else ' '
+                }
+                EditTokenKind.FIXED_CURRENCY -> {
+                    out[outPos++] = '$'
+                }
+                EditTokenKind.CR -> {
+                    out[outPos++] = if (negative) 'C' else ' '
+                    out[outPos++] = if (negative) 'R' else ' '
+                }
+                EditTokenKind.DB -> {
+                    out[outPos++] = if (negative) 'D' else ' '
+                    out[outPos++] = if (negative) 'B' else ' '
+                }
+            }
+        }
+        return String(out)
+    }
+
     companion object {
-        fun parse(raw: String, usage: Usage = Usage.DISPLAY): PicSpec {
+        private val EDIT_SYMBOLS = setOf('Z', '*', ',', '.', '/', 'B', '$', '+', '-')
+
+        fun parse(
+            raw: String,
+            usage: Usage = Usage.DISPLAY,
+            blankWhenZero: Boolean = false,
+        ): PicSpec {
             val text = raw.trim().uppercase()
             require(text.isNotEmpty()) { "PIC string must not be empty" }
 
-            var i = 0
+            val expanded = expandPicture(text, raw)
+            val hasAlpha = expanded.any { it == "X" || it == "A" }
+            val hasEdit = expanded.any {
+                it == "CR" || it == "DB" || (it.length == 1 && it[0] in EDIT_SYMBOLS)
+            }
+
+            if (hasEdit && !hasAlpha) {
+                require(usage == Usage.DISPLAY) {
+                    "Numeric-edited PIC '$raw' only supports USAGE DISPLAY"
+                }
+                return parseNumericEdited(raw, expanded, blankWhenZero)
+            }
+
             var signed = false
             var seenV = false
             var alphaCount = 0
             var intDigits = 0
             var fracDigits = 0
 
-            while (i < text.length) {
-                val ch = text[i]
-                i++
-                val repeat = if (i < text.length && text[i] == '(') {
-                    val close = text.indexOf(')', i + 1)
-                    require(close > i + 1) { "Unclosed repeat count in PIC '$raw'" }
-                    val n = text.substring(i + 1, close).toIntOrNull()
-                        ?: throw IllegalArgumentException("Invalid repeat count in PIC '$raw'")
-                    require(n > 0) { "Repeat count must be positive in PIC '$raw'" }
-                    i = close + 1
-                    n
-                } else {
-                    1
-                }
-
-                when (ch) {
-                    'S' -> {
-                        require(!signed && intDigits == 0 && fracDigits == 0 && alphaCount == 0
-                            && repeat == 1
-                        ) {
+            for (sym in expanded) {
+                when (sym) {
+                    "S" -> {
+                        require(!signed && intDigits == 0 && fracDigits == 0 && alphaCount == 0) {
                             "Sign 'S' must appear once at the start of PIC '$raw'"
                         }
                         signed = true
                     }
-                    'V' -> {
-                        require(!seenV && alphaCount == 0 && repeat == 1) {
+                    "V" -> {
+                        require(!seenV && alphaCount == 0) {
                             "Implied decimal 'V' may appear once in numeric PIC '$raw'"
                         }
                         seenV = true
                     }
-                    '9' -> {
-                        if (seenV) fracDigits += repeat else intDigits += repeat
-                    }
-                    'X', 'A' -> {
+                    "9" -> if (seenV) fracDigits++ else intDigits++
+                    "X", "A" -> {
                         require(!signed && !seenV) {
-                            "Cannot mix '$ch' with numeric sign/decimal in PIC '$raw'"
+                            "Cannot mix '$sym' with numeric sign/decimal in PIC '$raw'"
                         }
-                        alphaCount += repeat
+                        alphaCount++
                     }
                     else -> throw IllegalArgumentException(
-                        "Unsupported PIC symbol '$ch' in PIC '$raw'"
+                        "Unsupported PIC symbol '$sym' in PIC '$raw'"
                     )
                 }
             }
@@ -123,8 +318,153 @@ data class PicSpec(
                     integerDigits = intDigits,
                     fractionalDigits = fracDigits,
                     charLength = 0,
+                    blankWhenZero = blankWhenZero,
                 )
             }
+        }
+
+        private fun expandPicture(text: String, raw: String): List<String> {
+            val result = mutableListOf<String>()
+            var i = 0
+            while (i < text.length) {
+                val sym = if (i + 1 < text.length
+                    && (text.substring(i, i + 2) == "CR" || text.substring(i, i + 2) == "DB")
+                ) {
+                    i += 2
+                    text.substring(i - 2, i)
+                } else {
+                    text[i++].toString()
+                }
+                val repeat = if (i < text.length && text[i] == '(') {
+                    val close = text.indexOf(')', i + 1)
+                    require(close > i + 1) { "Unclosed repeat count in PIC '$raw'" }
+                    val n = text.substring(i + 1, close).toIntOrNull()
+                        ?: throw IllegalArgumentException("Invalid repeat count in PIC '$raw'")
+                    require(n > 0) { "Repeat count must be positive in PIC '$raw'" }
+                    i = close + 1
+                    n
+                } else {
+                    1
+                }
+                repeat(repeat) { result.add(sym) }
+            }
+            return result
+        }
+
+        private fun parseNumericEdited(
+            raw: String,
+            expanded: List<String>,
+            blankWhenZero: Boolean,
+        ): PicSpec {
+            // Count occurrences of +, -, $ in the integer part (before . or V) to detect floating
+            val decimalIdx = expanded.indexOfFirst { it == "." || it == "V" }
+            val intPartEnd = if (decimalIdx >= 0) decimalIdx else expanded.size
+            val intSlice = expanded.subList(0, intPartEnd)
+
+            val floatingChar: Char? = listOf('+', '-', '$').firstOrNull { ch ->
+                intSlice.count { it == ch.toString() } >= 2
+            }
+
+            val tokens = mutableListOf<EditToken>()
+            var seenFloatLead = false
+            var inFraction = false
+            var intDigits = 0
+            var fracDigits = 0
+            var signed = false
+
+            for (sym in expanded) {
+                when (sym) {
+                    "9" -> {
+                        tokens.add(EditToken(EditTokenKind.DIGIT_9))
+                        if (inFraction) fracDigits++ else intDigits++
+                    }
+                    "Z" -> {
+                        tokens.add(EditToken(EditTokenKind.DIGIT_Z))
+                        if (inFraction) fracDigits++ else intDigits++
+                    }
+                    "*" -> {
+                        tokens.add(EditToken(EditTokenKind.DIGIT_STAR))
+                        if (inFraction) fracDigits++ else intDigits++
+                    }
+                    "." -> {
+                        tokens.add(EditToken(EditTokenKind.DECIMAL_POINT))
+                        inFraction = true
+                    }
+                    "V" -> {
+                        tokens.add(EditToken(EditTokenKind.IMPLIED_V))
+                        inFraction = true
+                    }
+                    "," -> tokens.add(EditToken(EditTokenKind.COMMA))
+                    "/" -> tokens.add(EditToken(EditTokenKind.SLASH))
+                    "B" -> tokens.add(EditToken(EditTokenKind.SPACE_B))
+                    "0" -> tokens.add(EditToken(EditTokenKind.ZERO_INSERT))
+                    "+" -> {
+                        signed = true
+                        if (floatingChar == '+' && !inFraction) {
+                            if (!seenFloatLead) {
+                                tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '+'))
+                                seenFloatLead = true
+                            } else {
+                                tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '+'))
+                                intDigits++
+                            }
+                        } else {
+                            tokens.add(EditToken(EditTokenKind.FIXED_PLUS))
+                        }
+                    }
+                    "-" -> {
+                        signed = true
+                        if (floatingChar == '-' && !inFraction) {
+                            if (!seenFloatLead) {
+                                tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '-'))
+                                seenFloatLead = true
+                            } else {
+                                tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '-'))
+                                intDigits++
+                            }
+                        } else {
+                            tokens.add(EditToken(EditTokenKind.FIXED_MINUS))
+                        }
+                    }
+                    "$" -> {
+                        if (floatingChar == '$' && !inFraction) {
+                            if (!seenFloatLead) {
+                                tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '$'))
+                                seenFloatLead = true
+                            } else {
+                                tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '$'))
+                                intDigits++
+                            }
+                        } else {
+                            tokens.add(EditToken(EditTokenKind.FIXED_CURRENCY))
+                        }
+                    }
+                    "CR" -> {
+                        signed = true
+                        tokens.add(EditToken(EditTokenKind.CR))
+                    }
+                    "DB" -> {
+                        signed = true
+                        tokens.add(EditToken(EditTokenKind.DB))
+                    }
+                    else -> throw IllegalArgumentException(
+                        "Unsupported edited PIC symbol '$sym' in PIC '$raw'"
+                    )
+                }
+            }
+
+            return PicSpec(
+                raw = raw,
+                category = PicCategory.NUMERIC_EDITED,
+                usage = Usage.DISPLAY,
+                signed = signed,
+                integerDigits = intDigits,
+                fractionalDigits = fracDigits,
+                charLength = 0,
+                editTokens = tokens,
+                floatingChar = floatingChar,
+                blankWhenZero = blankWhenZero,
+            )
         }
     }
 }

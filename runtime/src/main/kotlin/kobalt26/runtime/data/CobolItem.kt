@@ -33,6 +33,8 @@ abstract class CobolItem {
 
     internal abstract fun applyInitialValues()
 
+    internal abstract fun initializeDefault()
+
     open fun bind(encoding: CobolEncoding = CobolEncoding.ASCII_IBM) {
         val backing = ByteArray(byteLength) { encoding.spaceByte }
         bindTo(backing, 0, encoding)

@@ -174,6 +174,7 @@ class CobolParser(
         var pic: String? = null
         var usage = UsageIr.DISPLAY
         var value: ValueSpecIr? = null
+        var blankWhenZero = false
         var redefines: String? = null
         var occurs: Int? = null
 
@@ -182,6 +183,14 @@ class CobolParser(
                 scanner.tryConsume("PIC") || scanner.tryConsume("PICTURE") -> {
                     scanner.tryConsume("IS")
                     pic = readContiguousPic()
+                }
+                scanner.tryConsume("BLANK") -> {
+                    scanner.tryConsume("WHEN")
+                    val zeroTok = scanner.consume(CobolTokenType.WORD).text
+                    require(zeroTok in setOf("ZERO", "ZEROS", "ZEROES")) {
+                        "Expected ZERO after BLANK WHEN, got '$zeroTok'"
+                    }
+                    blankWhenZero = true
                 }
                 scanner.tryConsume("USAGE") -> {
                     scanner.tryConsume("IS")
@@ -217,6 +226,7 @@ class CobolParser(
             pic = pic,
             usage = usage,
             value = value,
+            blankWhenZero = blankWhenZero,
             redefines = redefines,
             occurs = occurs,
         )
@@ -401,6 +411,9 @@ class CobolParser(
             "MOVE" -> parseMove()
             "ADD" -> parseAdd()
             "SUBTRACT" -> parseSubtract()
+            "MULTIPLY" -> parseMultiply()
+            "DIVIDE" -> parseDivide()
+            "INITIALIZE" -> parseInitialize()
             "COMPUTE" -> parseCompute()
             "SET" -> parseSet()
             "IF" -> parseIf()
@@ -442,22 +455,112 @@ class CobolParser(
         scanner.consume("ADD")
         val source = parseAtomExpr()
         scanner.consume("TO")
-        val target = parseFieldRef()
+        val second = parseAtomExpr()
+        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
         val rounded = scanner.tryConsume("ROUNDED")
         val onSizeError = parseOptionalOnSizeError("END-ADD")
         scanner.tryConsume("END-ADD")
-        return StatementIr.Add(source, target, rounded, onSizeError)
+        return if (giving != null) {
+            StatementIr.Add(
+                source = source,
+                toOperand = second,
+                giving = giving,
+                rounded = rounded,
+                onSizeError = onSizeError,
+            )
+        } else {
+            val targetRef = (second as? ExprIr.Ref)?.ref
+                ?: throw scanner.exception("ADD TO target must be a data item")
+            StatementIr.Add(
+                source = source,
+                target = targetRef,
+                rounded = rounded,
+                onSizeError = onSizeError,
+            )
+        }
     }
 
     private fun parseSubtract(): StatementIr.Subtract {
         scanner.consume("SUBTRACT")
         val source = parseAtomExpr()
         scanner.consume("FROM")
-        val target = parseFieldRef()
+        val second = parseAtomExpr()
+        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
         val rounded = scanner.tryConsume("ROUNDED")
         val onSizeError = parseOptionalOnSizeError("END-SUBTRACT")
         scanner.tryConsume("END-SUBTRACT")
-        return StatementIr.Subtract(source, target, rounded, onSizeError)
+        return if (giving != null) {
+            StatementIr.Subtract(
+                source = source,
+                fromOperand = second,
+                giving = giving,
+                rounded = rounded,
+                onSizeError = onSizeError,
+            )
+        } else {
+            val targetRef = (second as? ExprIr.Ref)?.ref
+                ?: throw scanner.exception("SUBTRACT FROM target must be a data item")
+            StatementIr.Subtract(
+                source = source,
+                target = targetRef,
+                rounded = rounded,
+                onSizeError = onSizeError,
+            )
+        }
+    }
+
+    private fun parseMultiply(): StatementIr.Multiply {
+        scanner.consume("MULTIPLY")
+        val source = parseAtomExpr()
+        scanner.consume("BY")
+        val second = parseAtomExpr()
+        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
+        val rounded = scanner.tryConsume("ROUNDED")
+        val onSizeError = parseOptionalOnSizeError("END-MULTIPLY")
+        scanner.tryConsume("END-MULTIPLY")
+        return StatementIr.Multiply(
+            source = source,
+            byOperand = second,
+            giving = giving,
+            rounded = rounded,
+            onSizeError = onSizeError,
+        )
+    }
+
+    private fun parseDivide(): StatementIr.Divide {
+        scanner.consume("DIVIDE")
+        val first = parseAtomExpr()
+        val isBy = when {
+            scanner.tryConsume("INTO") -> false
+            scanner.tryConsume("BY") -> true
+            else -> throw scanner.exception("Expected INTO or BY in DIVIDE")
+        }
+        val second = parseAtomExpr()
+        val giving = if (scanner.tryConsume("GIVING")) parseFieldRef() else null
+        var rounded = scanner.tryConsume("ROUNDED")
+        val remainder = if (scanner.tryConsume("REMAINDER")) parseFieldRef() else null
+        if (!rounded) rounded = scanner.tryConsume("ROUNDED")
+        val onSizeError = parseOptionalOnSizeError("END-DIVIDE")
+        scanner.tryConsume("END-DIVIDE")
+        return StatementIr.Divide(
+            first = first,
+            second = second,
+            isBy = isBy,
+            giving = giving,
+            remainder = remainder,
+            rounded = rounded,
+            onSizeError = onSizeError,
+        )
+    }
+
+    private fun parseInitialize(): StatementIr.Initialize {
+        scanner.consume("INITIALIZE")
+        val targets = mutableListOf<FieldRefIr>()
+        targets.add(parseFieldRef())
+        while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()) {
+            targets.add(parseFieldRef())
+        }
+        return StatementIr.Initialize(targets)
     }
 
     private fun parseCompute(): StatementIr.Compute {
@@ -670,7 +773,7 @@ class CobolParser(
     companion object {
         private val DATA_CLAUSE_KEYWORDS = setOf(
             "PIC", "PICTURE", "USAGE", "DISPLAY", "COMP", "COMP-3", "COMP-4",
-            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "VALUE", "VALUES",
+            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "VALUE", "VALUES", "BLANK",
         )
 
         private val FIGURATIVE_NAMES = setOf(
@@ -679,10 +782,11 @@ class CobolParser(
         )
 
         private val STATEMENT_KEYWORDS = setOf(
-            "MOVE", "ADD", "SUBTRACT", "COMPUTE", "SET", "IF", "ELSE", "END-IF",
+            "MOVE", "ADD", "SUBTRACT", "MULTIPLY", "DIVIDE", "INITIALIZE", "COMPUTE", "SET",
+            "IF", "ELSE", "END-IF",
             "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "GO", "CALL", "END-CALL",
             "DISPLAY", "EXIT", "GOBACK", "STOP",
-            "END-ADD", "END-SUBTRACT", "END-COMPUTE",
+            "END-ADD", "END-SUBTRACT", "END-MULTIPLY", "END-DIVIDE", "END-COMPUTE",
         )
 
         private val BOUNDARY_KEYWORDS = STATEMENT_KEYWORDS + setOf("ON", "SIZE")

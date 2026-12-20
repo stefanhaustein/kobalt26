@@ -1,0 +1,103 @@
+@file:Suppress("PropertyName")
+
+package kobalt26.runtime
+
+import kobalt26.runtime.data.COMP_3
+import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.encoding.CobolEncoding
+import kobalt26.runtime.proc.CobolProgram
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import java.math.BigDecimal
+
+class EditedPicAndVerbsTest {
+
+    @Test
+    fun editedPictureFormattingMasks() {
+        class MaskRec : CobolGroup() {
+            val Z_TRAIL by pic("ZZZ,ZZ9.99-")
+            val FLOAT_MINUS by pic("---,--9.99")
+            val FLOAT_PLUS by pic("+++,++9.99")
+            val FLOAT_DOLLAR_CR by pic("$$$,$$9.99CR")
+            val CHECK_STAR by pic("***,**9.99")
+            val BLANK_ZERO by pic("ZZZ,ZZ9.99", blankWhenZero = true)
+            val DATE_SLASH by pic("99/99/9999")
+        }
+
+        val rec = MaskRec().apply { bind(CobolEncoding.EBCDIC_1047) }
+
+        rec.Z_TRAIL.assignDecimal(BigDecimal("1234.50"))
+        assertEquals("  1,234.50 ", rec.Z_TRAIL.displayString())
+        rec.Z_TRAIL.assignDecimal(BigDecimal("-1234.50"))
+        assertEquals("  1,234.50-", rec.Z_TRAIL.displayString())
+        rec.Z_TRAIL.assignDecimal(BigDecimal("0.00"))
+        assertEquals("      0.00 ", rec.Z_TRAIL.displayString())
+
+        rec.FLOAT_MINUS.assignDecimal(BigDecimal("-123.45"))
+        assertEquals("   -123.45", rec.FLOAT_MINUS.displayString())
+        rec.FLOAT_MINUS.assignDecimal(BigDecimal("-0.50"))
+        assertEquals("     -0.50", rec.FLOAT_MINUS.displayString())
+        rec.FLOAT_MINUS.assignDecimal(BigDecimal("123.45"))
+        assertEquals("    123.45", rec.FLOAT_MINUS.displayString())
+
+        rec.FLOAT_PLUS.assignDecimal(BigDecimal("12.34"))
+        assertEquals("    +12.34", rec.FLOAT_PLUS.displayString())
+        rec.FLOAT_PLUS.assignDecimal(BigDecimal("-12.34"))
+        assertEquals("    -12.34", rec.FLOAT_PLUS.displayString())
+
+        rec.FLOAT_DOLLAR_CR.assignDecimal(BigDecimal("-45.60"))
+        assertEquals("    $45.60CR", rec.FLOAT_DOLLAR_CR.displayString())
+        rec.FLOAT_DOLLAR_CR.assignDecimal(BigDecimal("45.60"))
+        assertEquals("    $45.60  ", rec.FLOAT_DOLLAR_CR.displayString())
+
+        rec.CHECK_STAR.assignDecimal(BigDecimal("75.20"))
+        assertEquals("*****75.20", rec.CHECK_STAR.displayString())
+
+        rec.BLANK_ZERO.assignDecimal(BigDecimal("0.00"))
+        assertEquals("          ", rec.BLANK_ZERO.displayString())
+        rec.BLANK_ZERO.assignDecimal(BigDecimal("5.00"))
+        assertEquals("      5.00", rec.BLANK_ZERO.displayString())
+
+        rec.DATE_SLASH.assignDecimal(BigDecimal("12202026"))
+        assertEquals("12/20/2026", rec.DATE_SLASH.displayString())
+    }
+
+    @Test
+    fun multiplyDivideGivingRemainderAndInitialize() {
+        val out = StringBuilder()
+
+        class InitGroup : CobolGroup() {
+            val LABEL by pic("X(4)", value = "ABCD")
+            init { filler("X(2)", value = "--") }
+            val NUM by pic("9(3)", value = 123)
+        }
+
+        class VerbProg : CobolProgram(CobolEncoding.EBCDIC_1047, out) {
+            val A by pic("9(3)", value = 100)
+            val B by pic("9(3)", value = 7)
+            val Q by pic("9(3)", value = 0)
+            val R by pic("9(3)", value = 0)
+            val PROD by pic("9(5)V99", usage = COMP_3, value = 0)
+            val DIV_ERR by pic("X(1)", value = "N")
+            val G by group(::InitGroup)
+
+            val MAIN by paragraph {
+                divideBy(A, by = B, giving = Q, remainder = R)
+                display("Q=", Q, " R=", R)
+                divideBy(A, by = 0, giving = Q, onSizeError = { move("Y", to = DIV_ERR) })
+                display("Q2=", Q, " ERR=", DIV_ERR)
+                multiply(A, by = 1.255, giving = PROD, rounded = true)
+                display("PROD=", PROD)
+                initialize(G)
+                display("G=[", G, "]")
+                stopRun()
+            }
+        }
+
+        VerbProg().run()
+        assertEquals(
+            "Q=014 R=002\nQ2=014 ERR=Y\nPROD=0012550\nG=[    --000]\n",
+            out.toString(),
+        )
+    }
+}

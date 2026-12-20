@@ -45,6 +45,12 @@ class CobolTable<T : CobolItem>(
             el.applyInitialValues()
         }
     }
+
+    override fun initializeDefault() {
+        for (el in elements) {
+            el.initializeDefault()
+        }
+    }
 }
 
 sealed interface ConditionMatcher {
@@ -147,8 +153,9 @@ open class CobolGroup : CobolItem() {
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage), value)
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
         registerSequential(field)
         return ItemDelegateProvider(field)
     }
@@ -157,8 +164,9 @@ open class CobolGroup : CobolItem() {
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): CobolField {
-        val field = CobolField(PicSpec.parse(picture, usage), value)
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
         field.cobolName = "FILLER"
         registerSequential(field)
         return field
@@ -184,8 +192,9 @@ open class CobolGroup : CobolItem() {
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage), value)
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
         registerRedefines(target, field)
         return ItemDelegateProvider(field)
     }
@@ -205,9 +214,10 @@ open class CobolGroup : CobolItem() {
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         registerSequential(table)
         return ItemDelegateProvider(table)
@@ -251,6 +261,14 @@ open class CobolGroup : CobolItem() {
         for (entry in children) {
             if (!entry.isRedefines) {
                 entry.item.applyInitialValues()
+            }
+        }
+    }
+
+    override fun initializeDefault() {
+        for (entry in children) {
+            if (!entry.isRedefines && entry.item.cobolName != "FILLER") {
+                entry.item.initializeDefault()
             }
         }
     }

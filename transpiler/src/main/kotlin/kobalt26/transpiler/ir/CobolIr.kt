@@ -24,6 +24,7 @@ data class DataItemIr(
     val pic: String? = null,
     val usage: UsageIr = UsageIr.DISPLAY,
     val value: ValueSpecIr? = null,
+    val blankWhenZero: Boolean = false,
     val redefines: String? = null,
     val occurs: Int? = null,
     val children: List<DataItemIr> = emptyList(),
@@ -66,16 +67,37 @@ sealed interface StatementIr {
     data class Move(val source: ExprIr, val targets: List<FieldRefIr>) : StatementIr
     data class Add(
         val source: ExprIr,
-        val target: FieldRefIr,
+        val target: FieldRefIr? = null,
+        val toOperand: ExprIr? = null,
+        val giving: FieldRefIr? = null,
         val rounded: Boolean = false,
         val onSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
     data class Subtract(
         val source: ExprIr,
-        val target: FieldRefIr,
+        val target: FieldRefIr? = null,
+        val fromOperand: ExprIr? = null,
+        val giving: FieldRefIr? = null,
         val rounded: Boolean = false,
         val onSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
+    data class Multiply(
+        val source: ExprIr,
+        val byOperand: ExprIr,
+        val giving: FieldRefIr? = null,
+        val rounded: Boolean = false,
+        val onSizeError: List<StatementIr> = emptyList(),
+    ) : StatementIr
+    data class Divide(
+        val first: ExprIr,
+        val second: ExprIr,
+        val isBy: Boolean,
+        val giving: FieldRefIr? = null,
+        val remainder: FieldRefIr? = null,
+        val rounded: Boolean = false,
+        val onSizeError: List<StatementIr> = emptyList(),
+    ) : StatementIr
+    data class Initialize(val targets: List<FieldRefIr>) : StatementIr
     data class Compute(
         val target: FieldRefIr,
         val expression: ExprIr,

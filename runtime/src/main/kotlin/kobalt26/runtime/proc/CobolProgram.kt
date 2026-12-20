@@ -12,6 +12,7 @@ import kobalt26.runtime.data.Usage
 import kobalt26.runtime.data.toConditionMatcher
 import kobalt26.runtime.encoding.CobolEncoding
 import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
 
@@ -52,8 +53,9 @@ abstract class CobolProgram(
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage), value)
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
         topLevelRecords.add(TopLevelRecord(field))
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -78,8 +80,9 @@ abstract class CobolProgram(
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage), value)
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
         topLevelRecords.add(TopLevelRecord(field, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -99,9 +102,10 @@ abstract class CobolProgram(
         picture: String,
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
+        blankWhenZero: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         topLevelRecords.add(TopLevelRecord(table))
         return CobolGroup.ItemDelegateProvider(table)
@@ -122,8 +126,9 @@ abstract class CobolProgram(
     protected fun linkagePic(
         picture: String,
         usage: Usage = Usage.DISPLAY,
+        blankWhenZero: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage))
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero))
         linkageRecords.add(field)
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -392,10 +397,12 @@ abstract class CobolProgram(
         if (source is CobolField && to is CobolField) {
             when {
                 source.pic.category == PicCategory.NUMERIC
-                    && to.pic.category == PicCategory.NUMERIC -> {
+                    && (to.pic.category == PicCategory.NUMERIC
+                    || to.pic.category == PicCategory.NUMERIC_EDITED) -> {
                     to.assignDecimal(source.decimal())
                 }
-                source.pic.category == PicCategory.ALPHANUMERIC
+                (source.pic.category == PicCategory.ALPHANUMERIC
+                    || source.pic.category == PicCategory.NUMERIC_EDITED)
                     && to.pic.category == PicCategory.ALPHANUMERIC -> {
                     to.writeRawBytes(source.buffer, source.absoluteOffset, source.byteLength)
                 }
@@ -455,7 +462,126 @@ abstract class CobolProgram(
         }
     }
 
+    protected fun initialize(vararg items: CobolItem) {
+        for (item in items) {
+            item.initializeDefault()
+        }
+    }
+
     // --- Arithmetic verbs ---
+
+    private fun asDecimal(value: Any): BigDecimal = when (value) {
+        is CobolField -> value.decimal()
+        is BigDecimal -> value
+        is Int -> BigDecimal.valueOf(value.toLong())
+        is Long -> BigDecimal.valueOf(value)
+        is Double -> BigDecimal.valueOf(value)
+        is String -> BigDecimal(value)
+        else -> throw IllegalArgumentException("Expected numeric operand, got $value")
+    }
+
+    protected fun add(
+        a: Any,
+        b: Any,
+        giving: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        giving.assignDecimal(asDecimal(a).add(asDecimal(b)), rounded, onSizeError)
+    }
+
+    protected fun subtract(
+        value: Any,
+        from: Any,
+        giving: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        giving.assignDecimal(asDecimal(from).subtract(asDecimal(value)), rounded, onSizeError)
+    }
+
+    protected fun multiply(
+        value: Any,
+        by: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        by.assignDecimal(asDecimal(value).multiply(by.decimal()), rounded, onSizeError)
+    }
+
+    protected fun multiply(
+        value: Any,
+        by: Any,
+        giving: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        giving.assignDecimal(asDecimal(value).multiply(asDecimal(by)), rounded, onSizeError)
+    }
+
+    protected fun divide(
+        divisor: Any,
+        into: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        val d = asDecimal(divisor)
+        if (d.compareTo(BigDecimal.ZERO) == 0) {
+            if (onSizeError != null) {
+                onSizeError()
+                return
+            }
+            throw ArithmeticException("COBOL division by zero")
+        }
+        val q = into.decimal().divide(d, into.pic.fractionalDigits + 6, RoundingMode.DOWN)
+        into.assignDecimal(q, rounded, onSizeError)
+    }
+
+    protected fun divide(
+        divisor: Any,
+        into: Any,
+        giving: CobolField,
+        remainder: CobolField? = null,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        executeDivide(asDecimal(into), asDecimal(divisor), giving, remainder, rounded, onSizeError)
+    }
+
+    protected fun divideBy(
+        dividend: Any,
+        by: Any,
+        giving: CobolField,
+        remainder: CobolField? = null,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        executeDivide(asDecimal(dividend), asDecimal(by), giving, remainder, rounded, onSizeError)
+    }
+
+    private fun executeDivide(
+        dividend: BigDecimal,
+        divisor: BigDecimal,
+        giving: CobolField,
+        remainder: CobolField?,
+        rounded: Boolean,
+        onSizeError: (() -> Unit)?,
+    ) {
+        if (divisor.compareTo(BigDecimal.ZERO) == 0) {
+            if (onSizeError != null) {
+                onSizeError()
+                return
+            }
+            throw ArithmeticException("COBOL division by zero")
+        }
+        val rawQuotient = dividend.divide(divisor, giving.pic.fractionalDigits + 6, RoundingMode.DOWN)
+        val sizeError = giving.assignDecimal(rawQuotient, rounded, onSizeError)
+        if (!sizeError && remainder != null) {
+            val truncatedQuotient = rawQuotient.setScale(giving.pic.fractionalDigits, RoundingMode.DOWN)
+            val rem = dividend.subtract(truncatedQuotient.multiply(divisor))
+            remainder.assignDecimal(rem, rounded = false, onSizeError = onSizeError)
+        }
+    }
 
     protected fun add(
         value: CobolField,

@@ -90,14 +90,32 @@ class SymbolResolver(private val program: CobolProgramIr) {
         )
         is StatementIr.Add -> stmt.copy(
             source = resolveExpr(stmt.source),
-            target = resolveRef(stmt.target),
+            target = stmt.target?.let(::resolveRef),
+            toOperand = stmt.toOperand?.let(::resolveExpr),
+            giving = stmt.giving?.let(::resolveRef),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
         )
         is StatementIr.Subtract -> stmt.copy(
             source = resolveExpr(stmt.source),
-            target = resolveRef(stmt.target),
+            target = stmt.target?.let(::resolveRef),
+            fromOperand = stmt.fromOperand?.let(::resolveExpr),
+            giving = stmt.giving?.let(::resolveRef),
             onSizeError = stmt.onSizeError.map(::resolveStatement),
         )
+        is StatementIr.Multiply -> stmt.copy(
+            source = resolveExpr(stmt.source),
+            byOperand = resolveExpr(stmt.byOperand),
+            giving = stmt.giving?.let(::resolveRef),
+            onSizeError = stmt.onSizeError.map(::resolveStatement),
+        )
+        is StatementIr.Divide -> stmt.copy(
+            first = resolveExpr(stmt.first),
+            second = resolveExpr(stmt.second),
+            giving = stmt.giving?.let(::resolveRef),
+            remainder = stmt.remainder?.let(::resolveRef),
+            onSizeError = stmt.onSizeError.map(::resolveStatement),
+        )
+        is StatementIr.Initialize -> stmt.copy(targets = stmt.targets.map(::resolveRef))
         is StatementIr.Compute -> stmt.copy(
             target = resolveRef(stmt.target),
             expression = resolveExpr(stmt.expression),

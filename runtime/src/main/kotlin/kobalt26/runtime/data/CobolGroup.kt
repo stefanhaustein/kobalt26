@@ -76,54 +76,65 @@ class CobolTable<T : CobolItem>(
 }
 
 sealed interface ConditionMatcher {
-    fun matches(field: CobolField): Boolean
-    fun assignTrueValue(field: CobolField)
+    fun matches(item: CobolItem): Boolean
+    fun assignTrueValue(item: CobolItem)
 
     data class SingleString(val value: String) : ConditionMatcher {
-        override fun matches(field: CobolField): Boolean = field.compareTo(value) == 0
-        override fun assignTrueValue(field: CobolField) = field.assignString(value)
+        override fun matches(item: CobolItem): Boolean = item.compareTo(value) == 0
+        override fun assignTrueValue(item: CobolItem) = item.assignString(value)
     }
 
     data class SingleNumber(val value: BigDecimal) : ConditionMatcher {
-        override fun matches(field: CobolField): Boolean = field.compareTo(value) == 0
-        override fun assignTrueValue(field: CobolField) {
-            field.assignDecimal(value)
+        override fun matches(item: CobolItem): Boolean = item.compareTo(value) == 0
+        override fun assignTrueValue(item: CobolItem) {
+            if (item is CobolField) {
+                item.assignDecimal(value)
+            } else {
+                item.assignString(value.toPlainString())
+            }
         }
     }
 
     data class NumberRange(val start: BigDecimal, val end: BigDecimal) : ConditionMatcher {
-        override fun matches(field: CobolField): Boolean {
-            val v = field.decimal()
-            return v >= start && v <= end
-        }
+        override fun matches(item: CobolItem): Boolean =
+            if (item is CobolField && item.pic.category == PicCategory.NUMERIC) {
+                val v = item.decimal()
+                v >= start && v <= end
+            } else {
+                item.compareTo(start) >= 0 && item.compareTo(end) <= 0
+            }
 
-        override fun assignTrueValue(field: CobolField) {
-            field.assignDecimal(start)
+        override fun assignTrueValue(item: CobolItem) {
+            if (item is CobolField) {
+                item.assignDecimal(start)
+            } else {
+                item.assignString(start.toPlainString())
+            }
         }
     }
 
     data class StringRange(val start: String, val end: String) : ConditionMatcher {
-        override fun matches(field: CobolField): Boolean =
-            field.compareTo(start) >= 0 && field.compareTo(end) <= 0
+        override fun matches(item: CobolItem): Boolean =
+            item.compareTo(start) >= 0 && item.compareTo(end) <= 0
 
-        override fun assignTrueValue(field: CobolField) = field.assignString(start)
+        override fun assignTrueValue(item: CobolItem) = item.assignString(start)
     }
 
     data class SingleFigurative(val value: FigurativeConstant) : ConditionMatcher {
-        override fun matches(field: CobolField): Boolean = field.isEqualTo(value)
+        override fun matches(item: CobolItem): Boolean = item.isEqualTo(value)
 
-        override fun assignTrueValue(field: CobolField) = field.assignFigurative(value)
+        override fun assignTrueValue(item: CobolItem) = item.assignFigurative(value)
     }
 
     data class SingleAll(val value: AllLiteral) : ConditionMatcher {
-        override fun matches(field: CobolField): Boolean = field.isEqualTo(value)
+        override fun matches(item: CobolItem): Boolean = item.isEqualTo(value)
 
-        override fun assignTrueValue(field: CobolField) = field.assignAll(value)
+        override fun assignTrueValue(item: CobolItem) = item.assignAll(value)
     }
 }
 
 class CobolConditionDelegate(
-    private val target: CobolField,
+    private val target: CobolItem,
     private val matchers: List<ConditionMatcher>,
     private val falseMatcher: ConditionMatcher? = null,
 ) : ReadWriteProperty<Any?, Boolean> {
@@ -286,7 +297,7 @@ open class CobolGroup : CobolItem() {
     }
 
     protected fun cond88(
-        target: CobolField,
+        target: CobolItem,
         vararg values: Any,
         falseValue: Any? = null,
     ): CobolConditionDelegate = CobolConditionDelegate(

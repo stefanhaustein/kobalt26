@@ -1,9 +1,13 @@
 package kobalt26.transpiler.ir
 
+import kobalt26.runtime.data.PicCategory
+import kobalt26.runtime.data.PicSpec
+
 class SymbolResolver(private val program: CobolProgramIr) {
     private val pathsByName = mutableMapOf<String, MutableList<List<String>>>()
+    private val itemsByPath = mutableMapOf<List<String>, DataItemIr>()
     private val occursPaths = mutableSetOf<List<String>>()
-    private val tableDefaultIndex = mutableMapOf<List<String>, String>()
+    private val tableIndices = mutableMapOf<List<String>, List<String>>()
     private val allIndices = mutableListOf<String>()
     private val mutableConditions = mutableSetOf<List<String>>()
 
@@ -22,13 +26,16 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     private fun indexItem(item: DataItemIr, ancestors: List<String>) {
-        if (item.isFiller) return
+        if (item.name == "FILLER") return
         val path = ancestors + item.name
-        pathsByName.getOrPut(item.name) { mutableListOf() }.add(path)
+        itemsByPath[path] = item
+        if (!item.isAnonymous) {
+            pathsByName.getOrPut(item.name) { mutableListOf() }.add(path)
+        }
         if (item.occurs != null) {
             occursPaths.add(path)
             if (item.indexedBy.isNotEmpty()) {
-                tableDefaultIndex[path] = item.indexedBy.first()
+                tableIndices[path] = item.indexedBy
                 for (idxName in item.indexedBy) {
                     if (idxName !in allIndices) {
                         allIndices.add(idxName)
@@ -128,6 +135,14 @@ class SymbolResolver(private val program: CobolProgramIr) {
             source = resolveExpr(stmt.source),
             targets = stmt.targets.map(::resolveRef),
         )
+        is StatementIr.MoveCorresponding -> {
+            val resolvedSrc = resolveRef(stmt.source)
+            val resolvedTargets = stmt.targets.map(::resolveRef)
+            val pairs = resolvedTargets.flatMap { tgt ->
+                findCorrespondingPairs(resolvedSrc, tgt, numericOnly = false)
+            }
+            stmt.copy(source = resolvedSrc, targets = resolvedTargets, pairs = pairs)
+        }
         is StatementIr.Add -> stmt.copy(
             sources = stmt.sources.map(::resolveExpr),
             toTargets = stmt.toTargets.map(::resolveTarget),
@@ -136,6 +151,17 @@ class SymbolResolver(private val program: CobolProgramIr) {
             onSizeError = stmt.onSizeError.map(::resolveStatement),
             notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
+        is StatementIr.AddCorresponding -> {
+            val resolvedSrc = resolveRef(stmt.source)
+            val resolvedTarget = resolveRef(stmt.target)
+            stmt.copy(
+                source = resolvedSrc,
+                target = resolvedTarget,
+                onSizeError = stmt.onSizeError.map(::resolveStatement),
+                notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
+                pairs = findCorrespondingPairs(resolvedSrc, resolvedTarget, numericOnly = true),
+            )
+        }
         is StatementIr.Subtract -> stmt.copy(
             sources = stmt.sources.map(::resolveExpr),
             fromTargets = stmt.fromTargets.map(::resolveTarget),
@@ -144,6 +170,17 @@ class SymbolResolver(private val program: CobolProgramIr) {
             onSizeError = stmt.onSizeError.map(::resolveStatement),
             notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
         )
+        is StatementIr.SubtractCorresponding -> {
+            val resolvedSrc = resolveRef(stmt.source)
+            val resolvedTarget = resolveRef(stmt.target)
+            stmt.copy(
+                source = resolvedSrc,
+                target = resolvedTarget,
+                onSizeError = stmt.onSizeError.map(::resolveStatement),
+                notOnSizeError = stmt.notOnSizeError.map(::resolveStatement),
+                pairs = findCorrespondingPairs(resolvedSrc, resolvedTarget, numericOnly = true),
+            )
+        }
         is StatementIr.Multiply -> stmt.copy(
             source = resolveExpr(stmt.source),
             byTargets = stmt.byTargets.map(::resolveTarget),
@@ -226,19 +263,39 @@ class SymbolResolver(private val program: CobolProgramIr) {
             },
         )
         is StatementIr.Search -> {
-            val resolvedTable = resolveRef(stmt.table)
-            val resolvedIndex = if (stmt.index != null) {
-                resolveRef(stmt.index)
+            val baseTable = resolveRef(stmt.table)
+            val outerOccursDepths = (0 until baseTable.resolvedPath.lastIndex).filter { d ->
+                baseTable.resolvedPath.subList(0, d + 1) in occursPaths
+            }
+            val resolvedTable = if (baseTable.subscripts.isEmpty()
+                && outerOccursDepths.isNotEmpty()
+            ) {
+                baseTable.copy(
+                    subscripts = List(outerOccursDepths.size) { ExprIr.NumberLit("1") },
+                    occursDepths = outerOccursDepths,
+                )
             } else {
-                val defaultIdxName = tableDefaultIndex[resolvedTable.resolvedPath]
-                    ?: throw IllegalArgumentException(
-                        "SEARCH table '${stmt.table.name}' has no INDEXED BY index"
-                    )
+                baseTable
+            }
+            val ownIndices = tableIndices[resolvedTable.resolvedPath].orEmpty()
+            val defaultIdxName = ownIndices.firstOrNull()
+                ?: throw IllegalArgumentException(
+                    "SEARCH table '${stmt.table.name}' has no INDEXED BY index"
+                )
+            val rawVarying = stmt.varying?.let(::resolveRef)
+            val isOwnIndex = rawVarying != null
+                && rawVarying.resolvedPath.size == 1
+                && rawVarying.resolvedPath.single() in ownIndices
+            val resolvedIndex = if (isOwnIndex) {
+                rawVarying
+            } else {
                 FieldRefIr(name = defaultIdxName, resolvedPath = listOf(defaultIdxName))
             }
+            val secondaryVarying = if (isOwnIndex) null else rawVarying
             stmt.copy(
                 table = resolvedTable,
                 index = resolvedIndex,
+                varying = secondaryVarying,
                 atEnd = stmt.atEnd.map(::resolveStatement),
                 whenBranches = stmt.whenBranches.map { b ->
                     b.copy(match = resolveExpr(b.match), body = b.body.map(::resolveStatement))
@@ -296,7 +353,83 @@ class SymbolResolver(private val program: CobolProgramIr) {
             from = stmt.from?.let(::resolveExpr),
         )
         is StatementIr.Call -> stmt.copy(usingArgs = stmt.usingArgs.map(::resolveRef))
-        is StatementIr.GoTo, StatementIr.Exit, StatementIr.GoBack, StatementIr.StopRun -> stmt
+        is StatementIr.GoToDepending -> stmt.copy(selector = resolveRef(stmt.selector))
+        is StatementIr.SentenceBlock -> stmt.copy(
+            statements = stmt.statements.map(::resolveStatement),
+        )
+        is StatementIr.GoTo,
+        StatementIr.NextSentence,
+        StatementIr.Continue,
+        StatementIr.Exit,
+        StatementIr.GoBack,
+        StatementIr.StopRun,
+        -> stmt
         is StatementIr.Display -> stmt.copy(items = stmt.items.map(::resolveExpr))
+    }
+
+    private fun findCorrespondingPairs(
+        srcRef: FieldRefIr,
+        dstRef: FieldRefIr,
+        numericOnly: Boolean,
+    ): List<CorrPairIr> {
+        val srcGroup = itemsByPath[srcRef.resolvedPath]
+            ?: throw IllegalArgumentException("Unresolved group '${srcRef.name}'")
+        val dstGroup = itemsByPath[dstRef.resolvedPath]
+            ?: throw IllegalArgumentException("Unresolved group '${dstRef.name}'")
+        val pairs = mutableListOf<CorrPairIr>()
+
+        fun isEligible(item: DataItemIr): Boolean =
+            !item.isFiller && !item.isCondition && !item.isIndex
+                && item.level != 66 && item.redefines == null && item.occurs == null
+
+        fun isNumericElementary(item: DataItemIr): Boolean {
+            val pic = item.pic ?: return false
+            return PicSpec.parse(pic, blankWhenZero = item.blankWhenZero).category ==
+                PicCategory.NUMERIC
+        }
+
+        fun childRef(parent: FieldRefIr, relPath: List<String>): FieldRefIr = FieldRefIr(
+            name = relPath.last(),
+            subscripts = parent.subscripts,
+            resolvedPath = parent.resolvedPath + relPath,
+            occursDepths = parent.occursDepths,
+        )
+
+        fun walk(srcNode: DataItemIr, dstNode: DataItemIr, relPath: List<String>) {
+            val dstByName = dstNode.children
+                .filter(::isEligible)
+                .associateBy { it.name }
+            for (srcChild in srcNode.children) {
+                if (!isEligible(srcChild)) continue
+                val dstChild = dstByName[srcChild.name] ?: continue
+                val childPath = relPath + srcChild.name
+                when {
+                    srcChild.isGroup && dstChild.isGroup -> walk(srcChild, dstChild, childPath)
+                    numericOnly -> {
+                        if (!srcChild.isGroup && !dstChild.isGroup
+                            && isNumericElementary(srcChild) && isNumericElementary(dstChild)
+                        ) {
+                            pairs.add(
+                                CorrPairIr(
+                                    source = childRef(srcRef, childPath),
+                                    target = childRef(dstRef, childPath),
+                                )
+                            )
+                        }
+                    }
+                    else -> {
+                        pairs.add(
+                            CorrPairIr(
+                                source = childRef(srcRef, childPath),
+                                target = childRef(dstRef, childPath),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        walk(srcGroup, dstGroup, emptyList())
+        return pairs
     }
 }

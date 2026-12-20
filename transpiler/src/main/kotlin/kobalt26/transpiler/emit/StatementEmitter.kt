@@ -1,6 +1,7 @@
 package kobalt26.transpiler.emit
 
 import kobalt26.transpiler.ir.ArithTargetIr
+import kobalt26.transpiler.ir.CorrPairIr
 import kobalt26.transpiler.ir.ExprIr
 import kobalt26.transpiler.ir.FieldRefIr
 import kobalt26.transpiler.ir.OpenModeIr
@@ -12,9 +13,14 @@ internal class StatementEmitter(
     private val line: (String) -> Unit,
     private val useImport: (String) -> Unit,
 ) {
-    fun emitParagraph(para: ParagraphIr, indent: Int) {
+    private var inSentenceBlock: Boolean = false
+
+    fun emitParagraph(
+        para: ParagraphIr,
+        indent: Int,
+        fnName: String = IdentifierMapper.toKotlinIdentifier(para.name),
+    ) {
         val pad = "    ".repeat(indent)
-        val fnName = IdentifierMapper.toKotlinIdentifier(para.name)
         line("${pad}fun $fnName() {")
         for (stmt in para.statements) {
             emitStatement(stmt, indent + 1)
@@ -31,8 +37,33 @@ internal class StatementEmitter(
                     line("${pad}move($src, to = ${renderFieldRef(target)})")
                 }
             }
+            is StatementIr.MoveCorresponding -> {
+                for (pair in stmt.pairs) {
+                    val src = renderFieldRef(pair.source)
+                    val tgt = renderFieldRef(pair.target)
+                    line("${pad}move($src, to = $tgt)")
+                }
+            }
             is StatementIr.Add -> emitAdd(stmt, indent)
+            is StatementIr.AddCorresponding -> emitCorrArith(
+                verb = "add",
+                targetParam = "to",
+                pairs = stmt.pairs,
+                rounded = stmt.rounded,
+                onSizeError = stmt.onSizeError,
+                notOnSizeError = stmt.notOnSizeError,
+                indent = indent,
+            )
             is StatementIr.Subtract -> emitSubtract(stmt, indent)
+            is StatementIr.SubtractCorresponding -> emitCorrArith(
+                verb = "subtract",
+                targetParam = "from",
+                pairs = stmt.pairs,
+                rounded = stmt.rounded,
+                onSizeError = stmt.onSizeError,
+                notOnSizeError = stmt.notOnSizeError,
+                indent = indent,
+            )
             is StatementIr.Multiply -> emitMultiply(stmt, indent)
             is StatementIr.Divide -> emitDivide(stmt, indent)
             is StatementIr.Initialize -> {
@@ -102,6 +133,26 @@ internal class StatementEmitter(
             is StatementIr.GoTo -> {
                 line("${pad}goTo(::${IdentifierMapper.toKotlinIdentifier(stmt.target)})")
             }
+            is StatementIr.GoToDepending -> {
+                line("${pad}when (${renderFieldRef(stmt.selector)}.intValue()) {")
+                stmt.targets.forEachIndexed { idx, target ->
+                    val targetRef = "::${IdentifierMapper.toKotlinIdentifier(target)}"
+                    line("$pad    ${idx + 1} -> goTo($targetRef)")
+                }
+                line("$pad}")
+            }
+            is StatementIr.SentenceBlock -> {
+                line("${pad}run sentence@{")
+                val prev = inSentenceBlock
+                inSentenceBlock = true
+                for (s in stmt.statements) emitStatement(s, indent + 1)
+                inSentenceBlock = prev
+                line("$pad}")
+            }
+            is StatementIr.NextSentence -> {
+                if (inSentenceBlock) line("${pad}return@sentence")
+            }
+            is StatementIr.Continue -> {}
             is StatementIr.Call -> {
                 val calleeClass = IdentifierMapper.toClassName(stmt.programName)
                 val args = buildList {
@@ -119,6 +170,79 @@ internal class StatementEmitter(
             StatementIr.Exit -> line("${pad}exit()")
             StatementIr.GoBack -> line("${pad}goback()")
             StatementIr.StopRun -> line("${pad}stopRun()")
+        }
+    }
+
+    private fun emitCorrArith(
+        verb: String,
+        targetParam: String,
+        pairs: List<CorrPairIr>,
+        rounded: Boolean,
+        onSizeError: List<StatementIr>,
+        notOnSizeError: List<StatementIr>,
+        indent: Int,
+    ) {
+        val pad = "    ".repeat(indent)
+        val hasSizeHandlers = onSizeError.isNotEmpty() || notOnSizeError.isNotEmpty()
+        when {
+            pairs.isEmpty() -> {
+                for (s in notOnSizeError) emitStatement(s, indent)
+            }
+            !hasSizeHandlers -> {
+                for (pair in pairs) {
+                    val src = renderFieldRef(pair.source)
+                    val tgt = renderFieldRef(pair.target)
+                    emitCallWithSizeError(
+                        verb,
+                        listOf(src, "$targetParam = $tgt"),
+                        rounded,
+                        emptyList(),
+                        emptyList(),
+                        indent,
+                    )
+                }
+            }
+            pairs.size == 1 -> {
+                val pair = pairs.single()
+                val src = renderFieldRef(pair.source)
+                val tgt = renderFieldRef(pair.target)
+                emitCallWithSizeError(
+                    verb,
+                    listOf(src, "$targetParam = $tgt"),
+                    rounded,
+                    onSizeError,
+                    notOnSizeError,
+                    indent,
+                )
+            }
+            else -> {
+                line("${pad}run {")
+                line("$pad    var sizeErr = false")
+                val roundedPart = if (rounded) ", rounded = true" else ""
+                for (pair in pairs) {
+                    val s = renderFieldRef(pair.source)
+                    val t = renderFieldRef(pair.target)
+                    val call = "$verb($s, $targetParam = $t$roundedPart, " +
+                        "onSizeError = { sizeErr = true })"
+                    line("$pad    $call")
+                }
+                if (onSizeError.isNotEmpty() && notOnSizeError.isNotEmpty()) {
+                    line("$pad    if (sizeErr) {")
+                    for (s in onSizeError) emitStatement(s, indent + 2)
+                    line("$pad    } else {")
+                    for (s in notOnSizeError) emitStatement(s, indent + 2)
+                    line("$pad    }")
+                } else if (onSizeError.isNotEmpty()) {
+                    line("$pad    if (sizeErr) {")
+                    for (s in onSizeError) emitStatement(s, indent + 2)
+                    line("$pad    }")
+                } else {
+                    line("$pad    if (!sizeErr) {")
+                    for (s in notOnSizeError) emitStatement(s, indent + 2)
+                    line("$pad    }")
+                }
+                line("$pad}")
+            }
         }
     }
 
@@ -478,6 +602,9 @@ internal class StatementEmitter(
         line("${pad}search(")
         line("$pad    table = ${renderFieldRef(stmt.table)},")
         line("$pad    index = ${renderFieldRef(requireNotNull(stmt.index))},")
+        if (stmt.varying != null) {
+            line("$pad    varying = ${renderFieldRef(stmt.varying)},")
+        }
         if (stmt.atEnd.isNotEmpty()) {
             line("$pad    atEnd = {")
             for (s in stmt.atEnd) emitStatement(s, indent + 2)

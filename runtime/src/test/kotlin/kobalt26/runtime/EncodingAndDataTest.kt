@@ -6,6 +6,7 @@ import kobalt26.runtime.data.CobolGroup
 import kobalt26.runtime.data.HIGH_VALUES
 import kobalt26.runtime.data.LOW_VALUES
 import kobalt26.runtime.data.SPACES
+import kobalt26.runtime.data.allOf
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -195,5 +196,35 @@ class EncodingAndDataTest {
             "R1=00006+\nT1=00005+\nC=99000+ OVF=true\n",
             out.toString(),
         )
+    }
+
+    @Test
+    fun groupLevelCondition88() {
+        class CodeGroup : CobolGroup() {
+            val PREFIX by pic("X(2)", value = "AB")
+            val NUM by pic("X(2)", value = "12")
+        }
+
+        class Wrapper : CobolGroup() {
+            val CODE by group(::CodeGroup)
+            var IS_TARGET by cond88(CODE, "AB12")
+            val IN_RANGE by cond88(CODE, "AA00".."AC99")
+            val ALL_X by cond88(CODE, allOf("X"))
+        }
+
+        val w = Wrapper()
+        w.bind()
+        assertTrue(w.IS_TARGET)
+        assertTrue(w.IN_RANGE)
+        assertFalse(w.ALL_X)
+
+        w.CODE.PREFIX.assignString("ZZ")
+        assertFalse(w.IS_TARGET)
+        assertFalse(w.IN_RANGE)
+
+        w.IS_TARGET = true
+        assertTrue(w.IS_TARGET)
+        assertEquals("AB", w.CODE.PREFIX.stringValue())
+        assertEquals("12", w.CODE.NUM.stringValue())
     }
 }

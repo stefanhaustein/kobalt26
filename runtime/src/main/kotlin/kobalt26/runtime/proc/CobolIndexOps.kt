@@ -41,6 +41,7 @@ internal object CobolIndexOps {
     fun executeSearch(
         table: CobolTable<*>,
         index: CobolIndex,
+        varying: Any? = null,
         atEnd: (() -> Unit)?,
         whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
     ) {
@@ -52,6 +53,14 @@ internal object CobolIndexOps {
                 }
             }
             index.value++
+            when (varying) {
+                is CobolIndex -> varying.value++
+                is CobolField -> varying.assignDecimal(varying.decimal().add(BigDecimal.ONE))
+                null -> {}
+                else -> throw IllegalArgumentException(
+                    "Unsupported SEARCH VARYING target: $varying"
+                )
+            }
         }
         atEnd?.invoke()
     }

@@ -161,7 +161,7 @@ abstract class CobolProgram(
     }
 
     protected fun cond88(
-        target: CobolField,
+        target: CobolItem,
         vararg values: Any,
         falseValue: Any? = null,
     ): CobolConditionDelegate = CobolConditionDelegate(
@@ -1298,11 +1298,11 @@ abstract class CobolProgram(
     // --- Symmetric literal comparison helpers ---
 
     protected operator fun String.compareTo(other: CobolItem): Int = -other.compareTo(this)
-    protected operator fun Number.compareTo(other: CobolField): Int = -other.compareTo(this)
+    protected operator fun Number.compareTo(other: CobolItem): Int = -other.compareTo(this)
     protected operator fun Int.compareTo(other: CobolIndex): Int = -other.compareTo(this)
 
     protected fun String.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
-    protected fun Number.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
+    protected fun Number.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
     protected fun Int.isEqualTo(other: CobolIndex): Boolean = other.isEqualTo(this)
 
     protected fun search(
@@ -1310,7 +1310,23 @@ abstract class CobolProgram(
         index: CobolIndex,
         atEnd: (() -> Unit)? = null,
         whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
-    ) = CobolIndexOps.executeSearch(table, index, atEnd, whenBranches)
+    ) = CobolIndexOps.executeSearch(table, index, null, atEnd, whenBranches)
+
+    protected fun search(
+        table: CobolTable<*>,
+        index: CobolIndex,
+        varying: CobolField,
+        atEnd: (() -> Unit)? = null,
+        whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
+    ) = CobolIndexOps.executeSearch(table, index, varying, atEnd, whenBranches)
+
+    protected fun search(
+        table: CobolTable<*>,
+        index: CobolIndex,
+        varying: CobolIndex,
+        atEnd: (() -> Unit)? = null,
+        whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
+    ) = CobolIndexOps.executeSearch(table, index, varying, atEnd, whenBranches)
 
     // --- Output ---
 

@@ -118,16 +118,33 @@ class KotlinEmitter(
         if (hasData && program.paragraphs.isNotEmpty()) {
             line()
         }
-        if (program.paragraphs.isNotEmpty()) {
-            emitProcedureRegistration(program.paragraphs)
+        val paraEntries = disambiguateParagraphs(program.paragraphs)
+        if (paraEntries.isNotEmpty()) {
+            emitProcedureRegistration(paraEntries)
             line()
         }
-        for ((idx, para) in program.paragraphs.withIndex()) {
+        for ((idx, entry) in paraEntries.withIndex()) {
             if (idx > 0) line()
-            stmtEmitter.emitParagraph(para, indent = 1)
+            stmtEmitter.emitParagraph(entry.para, indent = 1, fnName = entry.fnName)
         }
         line("}")
         return assembleOutput()
+    }
+
+    private data class ParagraphEntry(
+        val para: ParagraphIr,
+        val fnName: String,
+        val isDuplicate: Boolean,
+    )
+
+    private fun disambiguateParagraphs(paragraphs: List<ParagraphIr>): List<ParagraphEntry> {
+        val counts = mutableMapOf<String, Int>()
+        return paragraphs.map { para ->
+            val base = IdentifierMapper.toKotlinIdentifier(para.name)
+            val n = counts.merge(base, 1, Int::plus)!!
+            val fnName = if (n == 1) base else "${base}_$n"
+            ParagraphEntry(para, fnName, n > 1)
+        }
     }
 
     private fun reset() {
@@ -160,17 +177,21 @@ class KotlinEmitter(
         return out.toString()
     }
 
-    private fun emitProcedureRegistration(paragraphs: List<ParagraphIr>) {
+    private fun emitProcedureRegistration(entries: List<ParagraphEntry>) {
+        fun regLine(entry: ParagraphEntry): String = if (entry.isDuplicate) {
+            "        paragraph(::${entry.fnName}, name = \"${entry.para.name}\")"
+        } else {
+            "        paragraph(::${entry.fnName})"
+        }
         val chunkSize = 80
-        if (paragraphs.size <= chunkSize) {
+        if (entries.size <= chunkSize) {
             line("    override fun registerProcedure() {")
-            for (para in paragraphs) {
-                val fnName = IdentifierMapper.toKotlinIdentifier(para.name)
-                line("        paragraph(::$fnName)")
+            for (entry in entries) {
+                line(regLine(entry))
             }
             line("    }")
         } else {
-            val chunks = paragraphs.chunked(chunkSize)
+            val chunks = entries.chunked(chunkSize)
             line("    override fun registerProcedure() {")
             for (i in chunks.indices) {
                 line("        registerProcedure$i()")
@@ -179,9 +200,8 @@ class KotlinEmitter(
             for ((i, chunk) in chunks.withIndex()) {
                 line()
                 line("    private fun registerProcedure$i() {")
-                for (para in chunk) {
-                    val fnName = IdentifierMapper.toKotlinIdentifier(para.name)
-                    line("        paragraph(::$fnName)")
+                for (entry in chunk) {
+                    line(regLine(entry))
                 }
                 line("    }")
             }
@@ -204,7 +224,7 @@ class KotlinEmitter(
         depth: Int = 0,
     ) {
         val pad = "    ".repeat(indent)
-        if (item.isFiller && item.pic != null) {
+        if (item.name == "FILLER" && item.pic != null) {
             val args = buildPicArgs(item.pic, item.usage, item.value, item.blankWhenZero)
             line("${pad}init { filler($args) }")
             return
@@ -230,6 +250,7 @@ class KotlinEmitter(
                 val savedLength = bodySb.length
                 line("class $hoistedName : CobolGroup() {")
                 for (child in item.children) {
+                    if (child.isCondition) continue
                     emitDataItem(
                         child, path, mutableConditions,
                         indent = 1, isLinkage = false, depth = depth + 1,
@@ -244,6 +265,7 @@ class KotlinEmitter(
                 val localName = IdentifierMapper.toClassName(item.name)
                 line("${pad}class $localName : CobolGroup() {")
                 for (child in item.children) {
+                    if (child.isCondition) continue
                     emitDataItem(
                         child, path, mutableConditions,
                         indent = indent + 1, isLinkage = false, depth = depth + 1,
@@ -267,6 +289,9 @@ class KotlinEmitter(
                 else -> "group(::$groupClass)"
             }
             line("${pad}val $propName by $delegate")
+            for (cond in item.children.filter { it.isCondition }) {
+                emitCondition88(cond, propName, ancestors, mutableConditions, indent)
+            }
         } else {
             val args = buildPicArgs(
                 requireNotNull(item.pic),

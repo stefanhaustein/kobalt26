@@ -46,12 +46,7 @@ internal class ProcedureDivisionParser(
                     scanner.consume()
                 }
                 scanner.consume(".")
-                val secStmts = mutableListOf<StatementIr>()
-                while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
-                    if (skipSeparators()) continue
-                    secStmts.add(parseStatement())
-                }
-                paragraphs.add(ParagraphIr(secName, secStmts))
+                paragraphs.add(ParagraphIr(secName, parseParagraphBody()))
                 continue
             }
             if (!isParagraphHeader()) {
@@ -61,14 +56,99 @@ internal class ProcedureDivisionParser(
             }
             val name = scanner.consume(CobolTokenType.WORD).text
             scanner.consume(".")
-            val stmts = mutableListOf<StatementIr>()
-            while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
-                if (skipSeparators()) continue
-                stmts.add(parseStatement())
-            }
-            paragraphs.add(ParagraphIr(name, stmts))
+            paragraphs.add(ParagraphIr(name, parseParagraphBody()))
         }
         return usingParams to paragraphs
+    }
+
+    private fun parseParagraphBody(): List<StatementIr> {
+        val result = mutableListOf<StatementIr>()
+        while (!scanner.eof && !isSectionHeader() && !isParagraphHeader()) {
+            if (skipSeparators()) continue
+            val sentence = mutableListOf<StatementIr>()
+            while (!scanner.eof && !scanner.isSymbol(".")
+                && !isSectionHeader() && !isParagraphHeader()
+            ) {
+                if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+                sentence.add(parseStatement())
+            }
+            scanner.tryConsume(".")
+            if (sentence.isEmpty()) continue
+            if (needsSentenceBlock(sentence)) {
+                result.add(StatementIr.SentenceBlock(sentence))
+            } else {
+                result.addAll(sentence)
+            }
+        }
+        return result
+    }
+
+    private fun needsSentenceBlock(sentence: List<StatementIr>): Boolean {
+        if (sentence.none(::containsNextSentence)) return false
+        if (sentence.dropLast(1).any(::containsNextSentence)) return true
+        return !isTailNextSentenceOnly(sentence.last())
+    }
+
+    private fun isTailNextSentenceOnly(stmt: StatementIr): Boolean = when (stmt) {
+        is StatementIr.NextSentence -> true
+        is StatementIr.If ->
+            stmt.thenBranch.dropLast(1).none(::containsNextSentence)
+                && (stmt.thenBranch.isEmpty() || isTailNextSentenceOnly(stmt.thenBranch.last()))
+                && stmt.elseBranch.dropLast(1).none(::containsNextSentence)
+                && (stmt.elseBranch.isEmpty() || isTailNextSentenceOnly(stmt.elseBranch.last()))
+        is StatementIr.Search ->
+            stmt.atEnd.dropLast(1).none(::containsNextSentence)
+                && (stmt.atEnd.isEmpty() || isTailNextSentenceOnly(stmt.atEnd.last()))
+                && stmt.whenBranches.all { b ->
+                    b.body.dropLast(1).none(::containsNextSentence)
+                        && (b.body.isEmpty() || isTailNextSentenceOnly(b.body.last()))
+                }
+        else -> !containsNextSentence(stmt)
+    }
+
+    private fun containsNextSentence(stmt: StatementIr): Boolean = when (stmt) {
+        is StatementIr.NextSentence -> true
+        is StatementIr.SentenceBlock -> stmt.statements.any(::containsNextSentence)
+        is StatementIr.If ->
+            stmt.thenBranch.any(::containsNextSentence)
+                || stmt.elseBranch.any(::containsNextSentence)
+        is StatementIr.Evaluate ->
+            stmt.branches.any { it.body.any(::containsNextSentence) }
+                || stmt.otherBranch.any(::containsNextSentence)
+        is StatementIr.InlinePerform -> stmt.body.any(::containsNextSentence)
+        is StatementIr.Search ->
+            stmt.atEnd.any(::containsNextSentence)
+                || stmt.whenBranches.any { it.body.any(::containsNextSentence) }
+        is StatementIr.Read ->
+            stmt.atEnd.any(::containsNextSentence) || stmt.notAtEnd.any(::containsNextSentence)
+        is StatementIr.Add ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.AddCorresponding ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.Subtract ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.SubtractCorresponding ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.Multiply ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.Divide ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.Compute ->
+            stmt.onSizeError.any(::containsNextSentence)
+                || stmt.notOnSizeError.any(::containsNextSentence)
+        is StatementIr.StringStmt ->
+            stmt.onOverflow.any(::containsNextSentence)
+                || stmt.notOnOverflow.any(::containsNextSentence)
+        is StatementIr.UnstringStmt ->
+            stmt.onOverflow.any(::containsNextSentence)
+                || stmt.notOnOverflow.any(::containsNextSentence)
+        else -> false
     }
 
     private fun skipSeparators(): Boolean =
@@ -131,6 +211,15 @@ internal class ProcedureDivisionParser(
             "WRITE" -> parseWrite()
             "CLOSE" -> parseClose()
             "GO" -> parseGoTo()
+            "NEXT" -> {
+                scanner.consume("NEXT")
+                scanner.consume("SENTENCE")
+                StatementIr.NextSentence
+            }
+            "CONTINUE" -> {
+                scanner.consume("CONTINUE")
+                StatementIr.Continue
+            }
             "CALL" -> parseCall()
             "DISPLAY" -> parseDisplay()
             "EXIT" -> {
@@ -150,8 +239,19 @@ internal class ProcedureDivisionParser(
         }
     }
 
-    private fun parseMove(): StatementIr.Move {
+    private fun parseMove(): StatementIr {
         scanner.consume("MOVE")
+        if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
+            val source = expr.parseFieldRef()
+            scanner.consume("TO")
+            val targets = mutableListOf<FieldRefIr>()
+            targets.add(expr.parseFieldRef())
+            while (!scanner.eof && !scanner.isSymbol(".") && !isStatementBoundary()) {
+                if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+                targets.add(expr.parseFieldRef())
+            }
+            return StatementIr.MoveCorresponding(source, targets)
+        }
         val source = expr.parseAtomExpr()
         scanner.consume("TO")
         val targets = mutableListOf<FieldRefIr>()
@@ -179,8 +279,17 @@ internal class ProcedureDivisionParser(
         return targets
     }
 
-    private fun parseAdd(): StatementIr.Add {
+    private fun parseAdd(): StatementIr {
         scanner.consume("ADD")
+        if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
+            val source = expr.parseFieldRef()
+            scanner.consume("TO")
+            val target = expr.parseFieldRef()
+            val rounded = scanner.tryConsume("ROUNDED")
+            val (onErr, notOnErr) = parseSizeErrorClauses("END-ADD")
+            scanner.tryConsume("END-ADD")
+            return StatementIr.AddCorresponding(source, target, rounded, onErr, notOnErr)
+        }
         val sources = mutableListOf<ExprIr>()
         while (!scanner.eof && !scanner.isWord("TO") && !scanner.isWord("GIVING")) {
             if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
@@ -213,8 +322,17 @@ internal class ProcedureDivisionParser(
         return StatementIr.Add(sources, toTargets, toOperand, giving, onErr, notOnErr)
     }
 
-    private fun parseSubtract(): StatementIr.Subtract {
+    private fun parseSubtract(): StatementIr {
         scanner.consume("SUBTRACT")
+        if (scanner.tryConsume("CORRESPONDING") || scanner.tryConsume("CORR")) {
+            val source = expr.parseFieldRef()
+            scanner.consume("FROM")
+            val target = expr.parseFieldRef()
+            val rounded = scanner.tryConsume("ROUNDED")
+            val (onErr, notOnErr) = parseSizeErrorClauses("END-SUBTRACT")
+            scanner.tryConsume("END-SUBTRACT")
+            return StatementIr.SubtractCorresponding(source, target, rounded, onErr, notOnErr)
+        }
         val sources = mutableListOf<ExprIr>()
         while (!scanner.eof && !scanner.isWord("FROM")) {
             if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
@@ -580,7 +698,7 @@ internal class ProcedureDivisionParser(
     private fun parseSearch(): StatementIr.Search {
         scanner.consume("SEARCH")
         val table = expr.parseFieldRef()
-        val index = if (scanner.tryConsume("VARYING")) expr.parseFieldRef() else null
+        val varying = if (scanner.tryConsume("VARYING")) expr.parseFieldRef() else null
         var atEnd = emptyList<StatementIr>()
         if (scanner.isWord("AT") || scanner.isWord("END")) {
             scanner.tryConsume("AT")
@@ -595,7 +713,12 @@ internal class ProcedureDivisionParser(
             branches.add(WhenBranchIr(cond, body))
         }
         scanner.tryConsume("END-SEARCH")
-        return StatementIr.Search(table, index, atEnd, branches)
+        return StatementIr.Search(
+            table = table,
+            varying = varying,
+            atEnd = atEnd,
+            whenBranches = branches,
+        )
     }
 
     private fun parseIf(): StatementIr.If {
@@ -814,11 +937,21 @@ internal class ProcedureDivisionParser(
         return StatementIr.Close(names)
     }
 
-    private fun parseGoTo(): StatementIr.GoTo {
+    private fun parseGoTo(): StatementIr {
         scanner.consume("GO")
         scanner.tryConsume("TO")
-        val target = scanner.consume(CobolTokenType.WORD).text
-        return StatementIr.GoTo(target)
+        val targets = mutableListOf(scanner.consume(CobolTokenType.WORD).text)
+        while (!scanner.eof && !scanner.isSymbol(".") && !isStatementBoundary()
+            && !scanner.isWord("DEPENDING")
+        ) {
+            if (scanner.tryConsume(",") || scanner.tryConsume(";")) continue
+            targets.add(scanner.consume(CobolTokenType.WORD).text)
+        }
+        if (scanner.tryConsume("DEPENDING")) {
+            scanner.tryConsume("ON")
+            return StatementIr.GoToDepending(targets, expr.parseFieldRef())
+        }
+        return StatementIr.GoTo(targets.single())
     }
 
     private fun parseCall(): StatementIr.Call {
@@ -854,7 +987,7 @@ internal class ProcedureDivisionParser(
             "IF", "ELSE", "END-IF",
             "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "END-PERFORM",
             "OPEN", "READ", "WRITE", "CLOSE", "END-READ",
-            "GO", "CALL", "END-CALL",
+            "GO", "NEXT", "CONTINUE", "CALL", "END-CALL",
             "DISPLAY", "EXIT", "GOBACK", "STOP",
             "END-ADD", "END-SUBTRACT", "END-MULTIPLY", "END-DIVIDE", "END-COMPUTE",
         )

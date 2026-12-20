@@ -395,7 +395,32 @@ internal class DataDivisionParser(
             }
             lastNon88 = node
         }
-        return roots.map(Node::toIr)
+        return disambiguateFillers(roots.map(Node::toIr))
+    }
+
+    private fun disambiguateFillers(items: List<DataItemIr>): List<DataItemIr> {
+        val used = items.mapTo(mutableSetOf()) { it.name }
+        var counter = 1
+        return items.map { item ->
+            val kids = if (item.children.isEmpty()) {
+                item.children
+            } else {
+                disambiguateFillers(item.children)
+            }
+            val needsSynthetic = item.name == "FILLER" && (
+                item.isGroup || item.occurs != null || item.redefines != null || kids.isNotEmpty()
+            )
+            if (needsSynthetic) {
+                while ("FILLER-$counter" in used) counter++
+                val synth = "FILLER-${counter++}"
+                used.add(synth)
+                item.copy(name = synth, isAnonymous = true, children = kids)
+            } else if (kids !== item.children) {
+                item.copy(children = kids)
+            } else {
+                item
+            }
+        }
     }
 
     companion object {

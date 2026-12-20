@@ -65,7 +65,7 @@ class CobolField(
 
     fun longValue(): Long = decimal().toLong()
 
-    fun assignString(value: String) {
+    override fun assignString(value: String) {
         ensureBound()
         when (pic.category) {
             PicCategory.ALPHANUMERIC -> {
@@ -85,7 +85,7 @@ class CobolField(
         }
     }
 
-    fun assignFigurative(constant: FigurativeConstant) {
+    override fun assignFigurative(constant: FigurativeConstant) {
         ensureBound()
         if (constant == FigurativeConstant.ZEROS
             && (pic.category == PicCategory.NUMERIC || pic.category == PicCategory.NUMERIC_EDITED)
@@ -93,17 +93,10 @@ class CobolField(
             assignDecimal(BigDecimal.ZERO)
             return
         }
-        val fill = when (constant) {
-            FigurativeConstant.SPACES -> encoding.spaceByte
-            FigurativeConstant.ZEROS -> encoding.zeroByte
-            FigurativeConstant.QUOTES -> encoding.quoteByte
-            FigurativeConstant.LOW_VALUES -> 0x00.toByte()
-            FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
-        }
-        fillByte(fill)
+        super.assignFigurative(constant)
     }
 
-    fun assignAll(all: AllLiteral) {
+    override fun assignAll(all: AllLiteral) {
         ensureBound()
         val len = if (pic.category == PicCategory.NUMERIC) pic.totalDigits else byteLength
         assignString(all.expandTo(len))
@@ -201,12 +194,11 @@ class CobolField(
         )
     }
 
-    operator fun compareTo(other: Number): Int =
+    override operator fun compareTo(other: Number): Int =
         if (pic.category == PicCategory.NUMERIC) {
             decimal().compareTo(other.toCobolDecimal())
         } else {
-            val str = if (other is BigDecimal) other.toPlainString() else other.toString()
-            compareTo(str)
+            super.compareTo(other)
         }
 
     operator fun compareTo(other: CobolIndex): Int =
@@ -219,8 +211,6 @@ class CobolField(
         }
         return super.compareTo(other)
     }
-
-    fun isEqualTo(other: Number): Boolean = compareTo(other) == 0
 
     fun isEqualTo(other: CobolIndex): Boolean = compareTo(other) == 0
 

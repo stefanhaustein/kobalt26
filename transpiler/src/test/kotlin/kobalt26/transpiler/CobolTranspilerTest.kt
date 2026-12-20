@@ -197,4 +197,127 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("move(allOf(\"XYZ\"), to = WS_TXT)"), kt)
         assertTrue(kt.contains("WS_TXT.isEqualTo(allOf(\"XYZ\"))"), kt)
     }
+
+    @Test
+    fun goToDependingNextSentenceAndContinue() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. FLOW-EXT.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  WS-SEL PIC 9 VALUE 2.
+            |       77  WS-OUT PIC X(2) VALUE "  ".
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           IF WS-SEL = 1
+            |               NEXT SENTENCE
+            |           ELSE
+            |               CONTINUE.
+            |           IF WS-SEL = 2
+            |               NEXT SENTENCE
+            |           END-IF
+            |           MOVE "NO" TO WS-OUT.
+            |           GO TO 1000-A 2000-B DEPENDING ON WS-SEL.
+            |           STOP RUN.
+            |       1000-A.
+            |           MOVE "A " TO WS-OUT
+            |           STOP RUN.
+            |       2000-B.
+            |           MOVE "B " TO WS-OUT
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("run sentence@{"), kt)
+        assertTrue(kt.contains("return@sentence"), kt)
+        assertTrue(kt.contains("when (WS_SEL.intValue()) {"), kt)
+        assertTrue(kt.contains("1 -> goTo(::_1000_A)"), kt)
+        assertTrue(kt.contains("2 -> goTo(::_2000_B)"), kt)
+    }
+
+    @Test
+    fun duplicateParagraphNamesNestedSearchAndVaryingField() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. SRCH-DUP.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  TBL-ROOT.
+            |           05  OUTER OCCURS 3 INDEXED BY IX-1.
+            |               10  INNER OCCURS 4 INDEXED BY IX-2.
+            |                   15  CELL PIC X(2).
+            |       77  WS-POS PIC 99 VALUE 1.
+            |       PROCEDURE DIVISION.
+            |       SEC-1 SECTION.
+            |       DUP-PARA.
+            |           SET IX-1 IX-2 TO 1
+            |           SEARCH INNER VARYING WS-POS
+            |               WHEN CELL (IX-1 IX-2) = "OK"
+            |                   DISPLAY "HIT"
+            |           END-SEARCH.
+            |       SEC-2 SECTION.
+            |       DUP-PARA.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("paragraph(::DUP_PARA)"), kt)
+        assertTrue(kt.contains("paragraph(::DUP_PARA_2, name = \"DUP-PARA\")"), kt)
+        assertTrue(kt.contains("fun DUP_PARA_2()"), kt)
+        assertTrue(kt.contains("table = TBL_ROOT.OUTER[1].INNER,"), kt)
+        assertTrue(kt.contains("index = IX_2,"), kt)
+        assertTrue(kt.contains("varying = WS_POS,"), kt)
+    }
+
+    @Test
+    fun correspondingGroup88AndFillerGroup() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. CORR-DEMO.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  GRP-A.
+            |           88  GRP-A-OK VALUE "AB100020".
+            |           05  TAG       PIC X(2) VALUE "AB".
+            |           05  AMT-1     PIC 9(3) VALUE 100.
+            |           05  AMT-2     PIC 9(3) VALUE 020.
+            |           05  FILLER REDEFINES AMT-2.
+            |               10  AMT-2-HEAD PIC X.
+            |               10  FILLER     PIC X(2).
+            |           05  IGNORED   PIC 9 OCCURS 2.
+            |       01  GRP-B.
+            |           05  TAG       PIC X(2) VALUE "  ".
+            |           05  AMT-1     PIC 9(3) VALUE 001.
+            |           05  AMT-2     PIC 9(3) VALUE 002.
+            |           05  IGNORED   PIC 9 OCCURS 2.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           IF GRP-A-OK
+            |               DISPLAY AMT-2-HEAD
+            |           END-IF.
+            |           MOVE CORR GRP-A TO GRP-B.
+            |           ADD CORRESPONDING GRP-A TO GRP-B ROUNDED
+            |               ON SIZE ERROR
+            |                   DISPLAY "OVF"
+            |           END-ADD.
+            |           SUBTRACT CORR GRP-A FROM GRP-B.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("val GRP_A_OK by cond88(GRP_A, \"AB100020\")"), kt)
+        assertTrue(kt.contains("val FILLER_1 by redefines(AMT_2, ::Filler1)"), kt)
+        assertTrue(kt.contains("display(GRP_A.FILLER_1.AMT_2_HEAD)"), kt)
+        assertTrue(kt.contains("move(GRP_A.TAG, to = GRP_B.TAG)"), kt)
+        assertTrue(kt.contains("move(GRP_A.AMT_1, to = GRP_B.AMT_1)"), kt)
+        assertTrue(kt.contains("move(GRP_A.AMT_2, to = GRP_B.AMT_2)"), kt)
+        assertTrue(!kt.contains("move(GRP_A.IGNORED"), kt)
+        assertTrue(
+            kt.contains("add(GRP_A.AMT_1, to = GRP_B.AMT_1, rounded = true, onSizeError ="),
+            kt,
+        )
+        assertTrue(!kt.contains("add(GRP_A.TAG"), kt)
+        assertTrue(kt.contains("subtract(GRP_A.AMT_1, from = GRP_B.AMT_1)"), kt)
+        assertTrue(kt.contains("subtract(GRP_A.AMT_2, from = GRP_B.AMT_2)"), kt)
+    }
 }

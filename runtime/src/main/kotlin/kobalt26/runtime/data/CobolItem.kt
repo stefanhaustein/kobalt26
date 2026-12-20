@@ -1,6 +1,7 @@
 package kobalt26.runtime.data
 
 import kobalt26.runtime.encoding.CobolEncoding
+import java.math.BigDecimal
 
 enum class FigurativeConstant {
     SPACES,
@@ -110,6 +111,21 @@ abstract class CobolItem : Comparable<CobolItem> {
         writeRawBytes(encoded, 0, encoded.size)
     }
 
+    open fun assignString(value: String) {
+        ensureBound()
+        val encoded = encoding.encode(value)
+        writeRawBytes(encoded, 0, encoded.size)
+    }
+
+    open fun assignFigurative(constant: FigurativeConstant) {
+        ensureBound()
+        fillByte(figurativeFillByte(constant))
+    }
+
+    open fun assignAll(all: AllLiteral) {
+        fillAll(all)
+    }
+
     open fun displayString(): String {
         ensureBound()
         return encoding.decode(buffer, absoluteOffset, byteLength)
@@ -128,6 +144,11 @@ abstract class CobolItem : Comparable<CobolItem> {
         ensureBound()
         val encoded = encoding.encode(other)
         return encoding.compareBytes(buffer, absoluteOffset, byteLength, encoded, 0, encoded.size)
+    }
+
+    open operator fun compareTo(other: Number): Int {
+        val str = if (other is BigDecimal) other.toPlainString() else other.toString()
+        return compareTo(str)
     }
 
     open operator fun compareTo(other: FigurativeConstant): Int {
@@ -154,6 +175,8 @@ abstract class CobolItem : Comparable<CobolItem> {
     open fun isEqualTo(other: CobolItem): Boolean = compareTo(other) == 0
 
     open fun isEqualTo(other: String): Boolean = compareTo(other) == 0
+
+    open fun isEqualTo(other: Number): Boolean = compareTo(other) == 0
 
     open fun isEqualTo(other: FigurativeConstant): Boolean = compareTo(other) == 0
 

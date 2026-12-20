@@ -163,4 +163,53 @@ class StringAndTableTest {
         EdgeProg().run()
         assertEquals("42:19:true:false:true\n", out.toString())
     }
+
+    @Test
+    fun searchVaryingFieldAndGroupNumberCompare() {
+        val out = StringBuilder()
+
+        class Row : CobolGroup() {
+            val CODE by pic("X(2)")
+        }
+
+        class NumGroup : CobolGroup() {
+            val HI by pic("X(2)", value = "12")
+            val LO by pic("X(2)", value = "34")
+        }
+
+        class SearchProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val TBL by occurs(4, ::Row)
+            val IDX by cobolIndex()
+            val POS by pic("99", value = 1)
+            val GRP by group(::NumGroup)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                move("AA", to = TBL[1].CODE)
+                move("BB", to = TBL[2].CODE)
+                move("CC", to = TBL[3].CODE)
+                move("DD", to = TBL[4].CODE)
+                setIndex(IDX, to = 1)
+                move(1, to = POS)
+                search(
+                    table = TBL,
+                    index = IDX,
+                    varying = POS,
+                    whenBranches = listOf(
+                        ({ TBL[IDX].CODE.isEqualTo("CC") } to {
+                            display("FOUND=", POS, ":", IDX.value)
+                        }),
+                    ),
+                )
+                display("EQ=", GRP.isEqualTo(1234), ":", 1234.isEqualTo(GRP))
+                stopRun()
+            }
+        }
+
+        SearchProg().run()
+        assertEquals("FOUND=03:3\nEQ=true:true\n", out.toString())
+    }
 }

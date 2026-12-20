@@ -56,8 +56,9 @@ data class DataItemIr(
     val indexedBy: List<String> = emptyList(),
     val children: List<DataItemIr> = emptyList(),
     val copybookClass: String? = null,
+    val isAnonymous: Boolean = false,
 ) {
-    val isFiller: Boolean get() = name == "FILLER"
+    val isFiller: Boolean get() = name == "FILLER" || isAnonymous
     val isCondition: Boolean get() = level == 88
     val isIndex: Boolean get() = usage == UsageIr.INDEX && children.isEmpty()
     val isGroup: Boolean get() = pic == null && !isCondition && !isIndex
@@ -137,8 +138,18 @@ data class WhenBranchIr(
     val body: List<StatementIr>,
 )
 
+data class CorrPairIr(
+    val source: FieldRefIr,
+    val target: FieldRefIr,
+)
+
 sealed interface StatementIr {
     data class Move(val source: ExprIr, val targets: List<FieldRefIr>) : StatementIr
+    data class MoveCorresponding(
+        val source: FieldRefIr,
+        val targets: List<FieldRefIr>,
+        val pairs: List<CorrPairIr> = emptyList(),
+    ) : StatementIr
     data class Add(
         val sources: List<ExprIr>,
         val toTargets: List<ArithTargetIr> = emptyList(),
@@ -147,6 +158,14 @@ sealed interface StatementIr {
         val onSizeError: List<StatementIr> = emptyList(),
         val notOnSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
+    data class AddCorresponding(
+        val source: FieldRefIr,
+        val target: FieldRefIr,
+        val rounded: Boolean = false,
+        val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
+        val pairs: List<CorrPairIr> = emptyList(),
+    ) : StatementIr
     data class Subtract(
         val sources: List<ExprIr>,
         val fromTargets: List<ArithTargetIr> = emptyList(),
@@ -154,6 +173,14 @@ sealed interface StatementIr {
         val giving: List<ArithTargetIr> = emptyList(),
         val onSizeError: List<StatementIr> = emptyList(),
         val notOnSizeError: List<StatementIr> = emptyList(),
+    ) : StatementIr
+    data class SubtractCorresponding(
+        val source: FieldRefIr,
+        val target: FieldRefIr,
+        val rounded: Boolean = false,
+        val onSizeError: List<StatementIr> = emptyList(),
+        val notOnSizeError: List<StatementIr> = emptyList(),
+        val pairs: List<CorrPairIr> = emptyList(),
     ) : StatementIr
     data class Multiply(
         val source: ExprIr,
@@ -211,6 +238,7 @@ sealed interface StatementIr {
     data class Search(
         val table: FieldRefIr,
         val index: FieldRefIr? = null,
+        val varying: FieldRefIr? = null,
         val atEnd: List<StatementIr> = emptyList(),
         val whenBranches: List<WhenBranchIr> = emptyList(),
     ) : StatementIr
@@ -252,6 +280,10 @@ sealed interface StatementIr {
     ) : StatementIr
     data class Close(val fileNames: List<String>) : StatementIr
     data class GoTo(val target: String) : StatementIr
+    data class GoToDepending(val targets: List<String>, val selector: FieldRefIr) : StatementIr
+    data class SentenceBlock(val statements: List<StatementIr>) : StatementIr
+    data object NextSentence : StatementIr
+    data object Continue : StatementIr
     data class Call(
         val programName: String,
         val usingArgs: List<FieldRefIr> = emptyList(),

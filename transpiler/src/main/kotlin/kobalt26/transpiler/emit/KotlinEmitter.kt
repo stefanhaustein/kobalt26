@@ -1,0 +1,338 @@
+package kobalt26.transpiler.emit
+
+import kobalt26.transpiler.ir.CobolProgramIr
+import kobalt26.transpiler.ir.ConditionEntryIr
+import kobalt26.transpiler.ir.DataItemIr
+import kobalt26.transpiler.ir.ExprIr
+import kobalt26.transpiler.ir.FieldRefIr
+import kobalt26.transpiler.ir.ParagraphIr
+import kobalt26.transpiler.ir.StatementIr
+import kobalt26.transpiler.ir.UsageIr
+import kobalt26.transpiler.ir.ValueSpecIr
+
+class KotlinEmitter(
+    private val packageName: String,
+    private val classNameOverride: String? = null,
+) {
+    private val sb = StringBuilder()
+
+    fun emit(program: CobolProgramIr): String {
+        sb.clear()
+        val className = classNameOverride ?: IdentifierMapper.toClassName(program.programId)
+
+        line("@file:Suppress(\"PropertyName\")")
+        line()
+        if (packageName.isNotEmpty()) {
+            line("package $packageName")
+            line()
+        }
+        line("import kobalt26.runtime.data.COMP")
+        line("import kobalt26.runtime.data.COMP_3")
+        line("import kobalt26.runtime.data.CobolGroup")
+        line("import kobalt26.runtime.data.HIGH_VALUES")
+        line("import kobalt26.runtime.data.LOW_VALUES")
+        line("import kobalt26.runtime.data.SPACES")
+        line("import kobalt26.runtime.data.ZEROS")
+        line("import kobalt26.runtime.encoding.CobolEncoding")
+        line("import kobalt26.runtime.proc.CobolProgram")
+        line("import java.math.BigDecimal")
+        line()
+        line("class $className(")
+        line("    encoding: CobolEncoding = CobolEncoding.ASCII_IBM,")
+        line("    output: Appendable = System.out,")
+        line(") : CobolProgram(encoding, output) {")
+        line()
+
+        for (item in program.dataItems) {
+            emitDataItem(item, emptyList(), program.mutableConditions, indent = 1)
+        }
+        if (program.dataItems.isNotEmpty() && program.paragraphs.isNotEmpty()) {
+            line()
+        }
+        for ((idx, para) in program.paragraphs.withIndex()) {
+            if (idx > 0) line()
+            emitParagraph(para, indent = 1)
+        }
+        line("}")
+        return sb.toString()
+    }
+
+    private fun emitDataItem(
+        item: DataItemIr,
+        ancestors: List<String>,
+        mutableConditions: Set<List<String>>,
+        indent: Int,
+    ) {
+        val pad = "    ".repeat(indent)
+        if (item.isFiller && item.pic != null) {
+            val args = buildPicArgs(item.pic, item.usage, item.value)
+            line("${pad}init { filler($args) }")
+            return
+        }
+
+        val propName = IdentifierMapper.toKotlinIdentifier(item.name)
+        val path = ancestors + item.name
+
+        if (item.isGroup) {
+            val groupClass = IdentifierMapper.toClassName(item.name)
+            line("${pad}class $groupClass : CobolGroup() {")
+            for (child in item.children) {
+                emitDataItem(child, path, mutableConditions, indent + 1)
+            }
+            line("$pad}")
+            val delegate = when {
+                item.redefines != null -> {
+                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
+                    "redefines($target, ::$groupClass)"
+                }
+                item.occurs != null -> "occurs(${item.occurs}, ::$groupClass)"
+                else -> "group(::$groupClass)"
+            }
+            line("${pad}val $propName by $delegate")
+        } else {
+            val args = buildPicArgs(requireNotNull(item.pic), item.usage, item.value)
+            val delegate = when {
+                item.redefines != null -> {
+                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
+                    "redefines($target, $args)"
+                }
+                item.occurs != null -> "occurs(${item.occurs}, $args)"
+                else -> "pic($args)"
+            }
+            line("${pad}val $propName by $delegate")
+            for (cond in item.children.filter { it.isCondition }) {
+                emitCondition88(cond, propName, ancestors, mutableConditions, indent)
+            }
+        }
+    }
+
+    private fun emitCondition88(
+        cond: DataItemIr,
+        parentProp: String,
+        ancestors: List<String>,
+        mutableConditions: Set<List<String>>,
+        indent: Int,
+    ) {
+        val pad = "    ".repeat(indent)
+        val condName = IdentifierMapper.toKotlinIdentifier(cond.name)
+        val condPath = ancestors + cond.name
+        val kw = if (condPath in mutableConditions) "var" else "val"
+        val entries = (cond.value as? ValueSpecIr.ConditionValues)?.entries.orEmpty()
+        val renderedEntries = entries.joinToString(", ") { entry ->
+            when (entry) {
+                is ConditionEntryIr.Single -> renderValue(entry.value)
+                is ConditionEntryIr.Range -> "${renderValue(entry.from)}..${renderValue(entry.to)}"
+            }
+        }
+        line("$pad$kw $condName by cond88($parentProp, $renderedEntries)")
+    }
+
+    private fun buildPicArgs(pic: String, usage: UsageIr, value: ValueSpecIr?): String {
+        val parts = mutableListOf("\"${escapeString(pic)}\"")
+        when (usage) {
+            UsageIr.DISPLAY -> {}
+            UsageIr.COMP -> parts.add("usage = COMP")
+            UsageIr.COMP_3 -> parts.add("usage = COMP_3")
+        }
+        if (value != null) {
+            parts.add("value = ${renderValue(value)}")
+        }
+        return parts.joinToString(", ")
+    }
+
+    private fun renderValue(value: ValueSpecIr): String = when (value) {
+        is ValueSpecIr.StringLiteral -> "\"${escapeString(value.text)}\""
+        is ValueSpecIr.NumberLiteral -> {
+            if ('.' in value.text) "BigDecimal(\"${value.text}\")" else value.text
+        }
+        is ValueSpecIr.Figurative -> when (value.name) {
+            "SPACES" -> "SPACES"
+            "ZEROS" -> "ZEROS"
+            "LOW-VALUES" -> "LOW_VALUES"
+            "HIGH-VALUES" -> "HIGH_VALUES"
+            else -> error("Unsupported figurative constant '${value.name}'")
+        }
+        is ValueSpecIr.ConditionValues -> error("Unexpected nested ConditionValues")
+    }
+
+    private fun emitParagraph(para: ParagraphIr, indent: Int) {
+        val pad = "    ".repeat(indent)
+        val propName = IdentifierMapper.toKotlinIdentifier(para.name)
+        line("${pad}val $propName by paragraph {")
+        for (stmt in para.statements) {
+            emitStatement(stmt, indent + 1)
+        }
+        line("$pad}")
+    }
+
+    private fun emitStatement(stmt: StatementIr, indent: Int) {
+        val pad = "    ".repeat(indent)
+        when (stmt) {
+            is StatementIr.Move -> {
+                val src = renderExpr(stmt.source)
+                for (target in stmt.targets) {
+                    line("${pad}move($src, to = ${renderFieldRef(target)})")
+                }
+            }
+            is StatementIr.Add -> {
+                emitArithCall("add", "to", stmt.source, stmt.target, stmt.rounded, stmt.onSizeError, indent)
+            }
+            is StatementIr.Subtract -> {
+                emitArithCall(
+                    "subtract", "from", stmt.source, stmt.target, stmt.rounded, stmt.onSizeError, indent
+                )
+            }
+            is StatementIr.Compute -> {
+                val args = mutableListOf(renderFieldRef(stmt.target))
+                if (stmt.rounded) args.add("rounded = true")
+                if (stmt.onSizeError.isEmpty()) {
+                    line("${pad}compute(${args.joinToString(", ")}) { ${renderExpr(stmt.expression)} }")
+                } else {
+                    line("${pad}compute(")
+                    for (a in args) line("$pad    $a,")
+                    line("$pad    onSizeError = {")
+                    for (s in stmt.onSizeError) emitStatement(s, indent + 2)
+                    line("$pad    },")
+                    line("$pad) { ${renderExpr(stmt.expression)} }")
+                }
+            }
+            is StatementIr.SetTrue -> {
+                line("$pad${renderFieldRef(stmt.target)} = true")
+            }
+            is StatementIr.If -> {
+                line("${pad}if (${renderExpr(stmt.condition)}) {")
+                for (s in stmt.thenBranch) emitStatement(s, indent + 1)
+                if (stmt.elseBranch.isEmpty()) {
+                    line("$pad}")
+                } else {
+                    line("$pad} else {")
+                    for (s in stmt.elseBranch) emitStatement(s, indent + 1)
+                    line("$pad}")
+                }
+            }
+            is StatementIr.Evaluate -> {
+                val isEvalTrue = stmt.subject is ExprIr.Figurative && stmt.subject.name == "TRUE"
+                line("${pad}when {")
+                for (branch in stmt.branches) {
+                    val cond = if (isEvalTrue) {
+                        renderExpr(branch.match)
+                    } else {
+                        "${renderExpr(stmt.subject)}.isEqualTo(${renderExpr(branch.match)})"
+                    }
+                    line("$pad    $cond -> {")
+                    for (s in branch.body) emitStatement(s, indent + 2)
+                    line("$pad    }")
+                }
+                if (stmt.otherBranch.isNotEmpty()) {
+                    line("$pad    else -> {")
+                    for (s in stmt.otherBranch) emitStatement(s, indent + 2)
+                    line("$pad    }")
+                }
+                line("$pad}")
+            }
+            is StatementIr.Perform -> {
+                val target = IdentifierMapper.toKotlinIdentifier(stmt.target)
+                val thruPart = stmt.thru?.let { ", thru = ${IdentifierMapper.toKotlinIdentifier(it)}" } ?: ""
+                when {
+                    stmt.varying != null -> {
+                        val v = stmt.varying
+                        line("${pad}performVarying(")
+                        line("$pad    $target$thruPart,")
+                        line("$pad    variable = ${renderFieldRef(v.variable)},")
+                        line("$pad    from = ${renderExpr(v.from)},")
+                        line("$pad    by = ${renderExpr(v.by)},")
+                        line("$pad    until = { ${renderExpr(v.until)} },")
+                        line("$pad)")
+                    }
+                    stmt.until != null -> {
+                        line("${pad}performUntil($target$thruPart, until = { ${renderExpr(stmt.until)} })")
+                    }
+                    else -> line("${pad}perform($target$thruPart)")
+                }
+            }
+            is StatementIr.GoTo -> {
+                line("${pad}goTo(${IdentifierMapper.toKotlinIdentifier(stmt.target)})")
+            }
+            is StatementIr.Display -> {
+                val args = stmt.items.joinToString(", ") { renderExpr(it) }
+                line("${pad}display($args)")
+            }
+            StatementIr.Exit -> line("${pad}exit()")
+            StatementIr.StopRun -> line("${pad}stopRun()")
+        }
+    }
+
+    private fun emitArithCall(
+        verb: String,
+        targetParam: String,
+        source: ExprIr,
+        target: FieldRefIr,
+        rounded: Boolean,
+        onSizeError: List<StatementIr>,
+        indent: Int,
+    ) {
+        val pad = "    ".repeat(indent)
+        val args = mutableListOf(
+            renderExpr(source),
+            "$targetParam = ${renderFieldRef(target)}",
+        )
+        if (rounded) args.add("rounded = true")
+        if (onSizeError.isEmpty()) {
+            line("$pad$verb(${args.joinToString(", ")})")
+        } else {
+            line("$pad$verb(")
+            for (a in args) line("$pad    $a,")
+            line("$pad    onSizeError = {")
+            for (s in onSizeError) emitStatement(s, indent + 2)
+            line("$pad    },")
+            line("$pad)")
+        }
+    }
+
+    private fun renderFieldRef(ref: FieldRefIr): String {
+        val path = if (ref.resolvedPath.isNotEmpty()) ref.resolvedPath else listOf(ref.name)
+        val base = path.joinToString(".") { IdentifierMapper.toKotlinIdentifier(it) }
+        return if (ref.subscript != null) {
+            "$base[${renderExpr(ref.subscript)}]"
+        } else {
+            base
+        }
+    }
+
+    private fun renderExpr(expr: ExprIr): String = when (expr) {
+        is ExprIr.Ref -> renderFieldRef(expr.ref)
+        is ExprIr.StringLit -> "\"${escapeString(expr.text)}\""
+        is ExprIr.NumberLit -> expr.text
+        is ExprIr.Figurative -> when (expr.name) {
+            "SPACES" -> "SPACES"
+            "ZEROS" -> "ZEROS"
+            "LOW-VALUES" -> "LOW_VALUES"
+            "HIGH-VALUES" -> "HIGH_VALUES"
+            "TRUE" -> "true"
+            "FALSE" -> "false"
+            else -> error("Unsupported figurative '${expr.name}'")
+        }
+        is ExprIr.Unary -> when (expr.op) {
+            "NOT" -> {
+                val inner = renderExpr(expr.operand)
+                if (expr.operand is ExprIr.Ref) "!$inner" else "!($inner)"
+            }
+            "-", "+" -> "${expr.op}(${renderExpr(expr.operand)})"
+            else -> error("Unsupported unary operator '${expr.op}'")
+        }
+        is ExprIr.Binary -> when (expr.op) {
+            "=" -> "${renderExpr(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
+            "<>" -> "!${renderExpr(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
+            "AND" -> "(${renderExpr(expr.left)} && ${renderExpr(expr.right)})"
+            "OR" -> "(${renderExpr(expr.left)} || ${renderExpr(expr.right)})"
+            else -> "${renderExpr(expr.left)} ${expr.op} ${renderExpr(expr.right)}"
+        }
+    }
+
+    private fun escapeString(s: String): String =
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+
+    private fun line(text: String = "") {
+        sb.append(text).append('\n')
+    }
+}

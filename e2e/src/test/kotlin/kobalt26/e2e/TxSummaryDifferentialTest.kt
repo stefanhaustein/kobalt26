@@ -2,6 +2,7 @@
 
 package kobalt26.e2e
 
+import kobalt26.e2e.generated.TxSummary
 import kobalt26.runtime.data.COMP
 import kobalt26.runtime.data.COMP_3
 import kobalt26.runtime.data.CobolGroup
@@ -195,5 +196,13 @@ class TxSummaryDifferentialTest {
         val ebcdicOut = StringBuilder()
         TxSummaryProgram(CobolEncoding.EBCDIC_1047, ebcdicOut).run()
         assertEquals(cobcStdout, ebcdicOut.toString())
+
+        val transpiledAsciiOut = StringBuilder()
+        TxSummary(CobolEncoding.ASCII_IBM, transpiledAsciiOut).run()
+        assertEquals(cobcStdout, transpiledAsciiOut.toString())
+
+        val transpiledEbcdicOut = StringBuilder()
+        TxSummary(CobolEncoding.EBCDIC_1047, transpiledEbcdicOut).run()
+        assertEquals(cobcStdout, transpiledEbcdicOut.toString())
     }
 }

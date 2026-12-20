@@ -1,16 +1,19 @@
 # kobalt26
 
-Design sketch for a COBOL DSL and runtime in Kotlin. The goal is to establish
-feasibility of mechanical migration of legacy COBOL programs onto the JVM, so 
-behavior can be tested against the original COBOL before refactoring into idiomatic Kotlin.
+Prototype and design notes for a COBOL DSL and runtime in Kotlin. The goal is to establish the
+feasibility of mechanical migration of legacy COBOL programs onto the JVM, so behavior can be
+tested against the original COBOL before refactoring into idiomatic Kotlin.
+
+Kotlin fits this approach because its pragmatic DSL features (property delegates, named and default
+arguments, operator overloading, and trailing lambdas) represent COBOL data layouts, level-88
+conditions, 1-based tables, optional verb clauses, and paragraphs with little boilerplate, while
+remaining ordinary Kotlin code that IDE tools can analyze and refactor.
 
 This is not a modernized COBOL language (for a COBOL-inspired JVM language, see
 [Kobol](https://github.com/kobol-lang/kobol)). Preserving COBOL behavior takes priority over
 idiomatic style in migrated code.
 
-### Target Dialect and Verification
-
-- **Target semantics**: IBM Enterprise COBOL 
+- **Target semantics**: IBM Enterprise COBOL.
 - **Local verification**: GnuCOBOL (`cobc -std=ibm`) as a local reference compiler for differential
   testing.
 
@@ -87,7 +90,8 @@ a property name at runtime, and migrated identifiers remain easy to spot during 
   inline nested lambdas). Each 01-level group is backed by a contiguous byte array, with fields
   claiming offsets in declaration order and accessed via qualified paths.
 - **Field declarations**: Elementary fields use `pic("...")` with optional clauses such as usage
-  and value, covering alphanumeric, numeric, binary/packed, and edited pictures with one API.
+  and value, covering alphanumeric, numeric, binary/packed, and (planned) edited pictures with one
+  API.
 - **Program scope**: 01-level items and paragraphs are declared directly on the `CobolProgram`
   subclass. If a 01-level item collides with a paragraph name, `paragraph(name = ...)` allows a
   disambiguated Kotlin property name; COBOL sections use nested section classes for scoped
@@ -147,20 +151,27 @@ class TxSummary : CobolProgram() {
 The initial prototype targets a small COBOL subset that exercises the main semantic challenges,
 verified against `cobc -std=ibm`.
 
-### Planned for the prototype
+### Implemented in the prototype
 
-- **Data division**: `CobolGroup` backed by a contiguous byte array, `pic("...")` covering X, 9,
-  S9, V, COMP-3, and COMP, REDEFINES, level-88 conditions (SET ... TO TRUE and value ranges),
-  fixed-size 1-based OCCURS, and `CobolEncoding` for both EBCDIC and ASCII.
-- **Control flow**: Ordered paragraphs with implicit fall-through, PERFORM, PERFORM ... THRU,
-  PERFORM ... UNTIL/VARYING, GO TO (including jumping to an EXIT paragraph inside a
-  PERFORM ... THRU), and STOP RUN.
-- **Operations**: MOVE (elementary and group, with COBOL padding and truncation), ADD, SUBTRACT,
-  COMPUTE with ROUNDED and ON SIZE ERROR, encoding-aware comparisons, IF/ELSE, EVALUATE, and
-  DISPLAY.
-- **Verification and layout**: Three Gradle modules (`runtime` first, then `transpiler` using
-  [parsek](https://github.com/kobjects/parsek) behind an internal IR, and `e2e` differential tests
-  comparing Kotlin runs against `cobc -std=ibm` on a small batch transaction summarizer).
+- **Data division (`runtime`)**: `CobolGroup` backed by a contiguous byte array, `pic("...")`
+  covering X, A, 9, S9, V, COMP-3, and COMP, REDEFINES, level-88 conditions (`cond88` supporting
+  SET ... TO TRUE and value ranges), fixed-size 1-based OCCURS, and `CobolEncoding` for both EBCDIC
+  and ASCII.
+- **Control flow (`runtime`)**: Ordered paragraphs with implicit fall-through, PERFORM,
+  PERFORM ... THRU, PERFORM ... UNTIL/VARYING, GO TO (including jumping to an EXIT paragraph inside
+  a PERFORM ... THRU), nested section classes, and STOP RUN.
+- **Operations (`runtime`)**: MOVE (elementary and group, with COBOL padding and truncation), ADD,
+  SUBTRACT, COMPUTE with ROUNDED and ON SIZE ERROR, encoding-aware comparisons, IF/ELSE, EVALUATE
+  (via Kotlin `when`), and DISPLAY.
+- **Differential benchmark (`e2e`)**: A hand-translated batch transaction summarizer
+  (`tx_summary.cob`) verified against live `cobc -std=ibm` runs, plus unit tests covering EBCDIC
+  and ASCII byte layouts and collating order.
+
+### Planned next
+
+- **Transpiler (`transpiler`)**: COBOL-to-Kotlin source generator using
+  [parsek](https://github.com/kobjects/parsek) behind an internal IR, verified end-to-end against
+  `cobc -std=ibm` in `e2e`.
 
 ### Out of scope for the prototype
 

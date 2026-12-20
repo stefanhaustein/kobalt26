@@ -15,6 +15,8 @@ import kobalt26.runtime.data.PicSpec
 import kobalt26.runtime.data.SignMode
 import kobalt26.runtime.data.Usage
 import kobalt26.runtime.data.addVaryingDelta
+import kobalt26.runtime.data.buildCobolField
+import kobalt26.runtime.data.buildCobolTable
 import kobalt26.runtime.data.setVaryingValue
 import kobalt26.runtime.data.toCobolDecimal
 import kobalt26.runtime.data.toConditionMatcher
@@ -86,8 +88,7 @@ abstract class CobolProgram(
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val field = CobolField(spec, value)
+        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
         topLevelRecords.add(TopLevelRecord(field))
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -120,18 +121,16 @@ abstract class CobolProgram(
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val field = CobolField(spec, value)
+        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
         topLevelRecords.add(TopLevelRecord(field, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(field)
     }
 
-    protected fun <T : CobolGroup> occurs(
+    protected fun <T : CobolItem> occurs(
         times: Int,
         factory: () -> T,
     ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
-        val table = CobolTable(List(times) { factory() })
+        val table = buildCobolTable(times, factory)
         topLevelRecords.add(TopLevelRecord(table))
         return CobolGroup.ItemDelegateProvider(table)
     }
@@ -145,20 +144,16 @@ abstract class CobolProgram(
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
         val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val table = CobolTable(List(times) { CobolField(spec, value) })
-        topLevelRecords.add(TopLevelRecord(table))
-        return CobolGroup.ItemDelegateProvider(table)
+        return occurs(times) { CobolField(spec, value) }
     }
 
-    protected fun <T : CobolGroup> redefinesOccurs(
+    protected fun <T : CobolItem> redefinesOccurs(
         target: CobolItem,
         times: Int,
         factory: () -> T,
     ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
-        val table = CobolTable(List(times) { factory() })
+        val table = buildCobolTable(times, factory)
         topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(table)
     }
@@ -173,11 +168,8 @@ abstract class CobolProgram(
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
         val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val table = CobolTable(List(times) { CobolField(spec, value) })
-        topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
-        return CobolGroup.ItemDelegateProvider(table)
+        return redefinesOccurs(target, times) { CobolField(spec, value) }
     }
 
     protected fun cond88(
@@ -212,8 +204,7 @@ abstract class CobolProgram(
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val field = CobolField(spec)
+        val field = buildCobolField(picture, usage, null, blankWhenZero, justifiedRight, signMode)
         linkageRecords.add(field)
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -226,12 +217,11 @@ abstract class CobolProgram(
         return CobolGroup.ItemDelegateProvider(child)
     }
 
-    protected fun <T : CobolGroup> linkageOccurs(
+    protected fun <T : CobolItem> linkageOccurs(
         times: Int,
         factory: () -> T,
     ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
-        val table = CobolTable(List(times) { factory() })
+        val table = buildCobolTable(times, factory)
         linkageRecords.add(table)
         return CobolGroup.ItemDelegateProvider(table)
     }
@@ -244,11 +234,8 @@ abstract class CobolProgram(
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
         val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val table = CobolTable(List(times) { CobolField(spec) })
-        linkageRecords.add(table)
-        return CobolGroup.ItemDelegateProvider(table)
+        return linkageOccurs(times) { CobolField(spec) }
     }
 
     protected open fun linkageParams(): List<CobolItem> = linkageRecords
@@ -660,38 +647,27 @@ abstract class CobolProgram(
         to.ensureBound()
         if (source is CobolField && to is CobolField) {
             when {
-                source.pic.category == PicCategory.NUMERIC
-                    && (to.pic.category == PicCategory.NUMERIC
-                    || to.pic.category == PicCategory.NUMERIC_EDITED) -> {
+                source.pic.isNumeric && to.pic.isNumericOrEdited -> {
                     to.assignDecimal(source.decimal())
                 }
-                source.pic.category == PicCategory.NUMERIC_EDITED
-                    && (to.pic.category == PicCategory.NUMERIC
-                    || to.pic.category == PicCategory.NUMERIC_EDITED) -> {
+                source.pic.category == PicCategory.NUMERIC_EDITED && to.pic.isNumericOrEdited -> {
                     to.assignDecimal(source.pic.parseEdited(source.stringValue()))
                 }
                 to.pic.category == PicCategory.ALPHANUMERIC_EDITED -> {
-                    val text = if (source.pic.category == PicCategory.NUMERIC) {
-                        source.decimal().toBigInteger().abs().toString()
-                            .padStart(source.pic.integerDigits, '0')
+                    val text = if (source.pic.isNumeric) {
+                        source.unsignedIntegerString()
                     } else {
                         source.stringValue()
                     }
                     to.assignString(text)
                 }
-                (source.pic.category == PicCategory.ALPHANUMERIC
-                    || source.pic.category == PicCategory.ALPHANUMERIC_EDITED
-                    || source.pic.category == PicCategory.NUMERIC_EDITED)
-                    && to.pic.category == PicCategory.ALPHANUMERIC -> {
+                !source.pic.isNumeric && to.pic.category == PicCategory.ALPHANUMERIC -> {
                     to.writeAlphanumericBytes(
                         source.buffer, source.absoluteOffset, source.byteLength,
                     )
                 }
-                source.pic.category == PicCategory.NUMERIC
-                    && to.pic.category == PicCategory.ALPHANUMERIC -> {
-                    val intPart = source.decimal().toBigInteger().abs().toString()
-                        .padStart(source.pic.integerDigits, '0')
-                    to.assignString(intPart)
+                source.pic.isNumeric && to.pic.category == PicCategory.ALPHANUMERIC -> {
+                    to.assignString(source.unsignedIntegerString())
                 }
                 else -> {
                     to.assignString(source.stringValue())
@@ -703,38 +679,24 @@ abstract class CobolProgram(
     }
 
     protected fun move(source: String, to: CobolItem) {
-        to.ensureBound()
-        if (to is CobolField) {
-            to.assignString(source)
-        } else {
-            val encoded = encoding.encode(source)
-            to.writeRawBytes(encoded, 0, encoded.size)
-        }
+        to.assignString(source)
     }
 
     protected fun move(source: Number, to: CobolItem) {
-        to.ensureBound()
         val dec = source.toCobolDecimal()
         if (to is CobolField) {
             to.assignDecimal(dec)
         } else {
-            val encoded = encoding.encode(dec.abs().toPlainString())
-            to.writeRawBytes(encoded, 0, encoded.size)
+            to.writeEncoded(dec.abs().toPlainString())
         }
     }
 
     protected fun move(source: FigurativeConstant, to: CobolItem) {
-        to.ensureBound()
         to.assignFigurative(source)
     }
 
     protected fun move(source: AllLiteral, to: CobolItem) {
-        to.ensureBound()
-        if (to is CobolField) {
-            to.assignAll(source)
-        } else {
-            to.fillAll(source)
-        }
+        to.assignAll(source)
     }
 
     protected fun initialize(vararg items: CobolItem) {

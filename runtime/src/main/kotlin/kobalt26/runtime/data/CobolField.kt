@@ -1,6 +1,5 @@
 package kobalt26.runtime.data
 
-import kobalt26.runtime.encoding.CobolEncoding
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
@@ -12,53 +11,31 @@ class CobolField(
 
     override val byteLength: Int = pic.byteLength
 
-    override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
-        this.buffer = buffer
-        this.absoluteOffset = baseOffset + localOffset
-        this.encoding = encoding
-        this.bound = true
-    }
-
     override fun applyInitialValues() {
         val init = initialValue ?: return
         when (init) {
             is FigurativeConstant -> assignFigurative(init)
             is AllLiteral -> assignAll(init)
-            is String -> if (pic.category == PicCategory.ALPHANUMERIC_EDITED
-                || pic.category == PicCategory.NUMERIC_EDITED
-            ) {
-                val encoded = encoding.encode(init)
-                writeRawBytes(encoded, 0, encoded.size)
-            } else {
-                assignString(init)
-            }
-            is Int -> assignDecimal(BigDecimal.valueOf(init.toLong()))
-            is Long -> assignDecimal(BigDecimal.valueOf(init))
-            is Double -> assignDecimal(BigDecimal.valueOf(init))
-            is BigDecimal -> assignDecimal(init)
+            is String -> if (pic.isEdited) writeEncoded(init) else assignString(init)
+            is Number -> assignDecimal(init.toCobolDecimal())
             else -> throw IllegalArgumentException("Unsupported initial value: $init")
         }
     }
 
     override fun initializeDefault() {
         ensureBound()
-        when (pic.category) {
-            PicCategory.NUMERIC -> assignDecimal(BigDecimal.ZERO)
-            PicCategory.ALPHANUMERIC,
-            PicCategory.ALPHANUMERIC_EDITED,
-            PicCategory.NUMERIC_EDITED,
-            -> assignFigurative(FigurativeConstant.SPACES)
+        if (pic.isNumeric) {
+            assignDecimal(BigDecimal.ZERO)
+        } else {
+            assignFigurative(FigurativeConstant.SPACES)
         }
     }
 
-    fun stringValue(): String {
-        ensureBound()
-        return encoding.decode(buffer, absoluteOffset, byteLength)
-    }
+    fun stringValue(): String = rawText()
 
     fun decimal(): BigDecimal {
         ensureBound()
-        require(pic.category == PicCategory.NUMERIC) {
+        require(pic.isNumeric) {
             "Field '$cobolName' (PIC ${pic.raw}) is not numeric"
         }
         return when (pic.usage) {
@@ -100,9 +77,7 @@ class CobolField(
                 writeAlphanumericBytes(encoded, 0, encoded.size)
             }
             PicCategory.ALPHANUMERIC_EDITED -> {
-                val formatted = pic.formatAlphanumericEdited(value)
-                val encoded = encoding.encode(formatted)
-                writeRawBytes(encoded, 0, encoded.size)
+                writeEncoded(pic.formatAlphanumericEdited(value))
             }
             PicCategory.NUMERIC, PicCategory.NUMERIC_EDITED -> {
                 val trimmed = value.trim()
@@ -127,9 +102,7 @@ class CobolField(
             }
             return
         }
-        if (constant == FigurativeConstant.ZEROS
-            && (pic.category == PicCategory.NUMERIC || pic.category == PicCategory.NUMERIC_EDITED)
-        ) {
+        if (constant == FigurativeConstant.ZEROS && pic.isNumericOrEdited) {
             assignDecimal(BigDecimal.ZERO)
             return
         }
@@ -138,7 +111,7 @@ class CobolField(
 
     override fun assignAll(all: AllLiteral) {
         ensureBound()
-        val len = if (pic.category == PicCategory.NUMERIC) pic.totalDigits else byteLength
+        val len = if (pic.isNumeric) pic.totalDigits else byteLength
         assignString(all.expandTo(len))
     }
 
@@ -148,16 +121,13 @@ class CobolField(
         onSizeError: (() -> Unit)? = null,
     ): Boolean {
         ensureBound()
-        if (pic.category == PicCategory.ALPHANUMERIC
-            || pic.category == PicCategory.ALPHANUMERIC_EDITED
-        ) {
+        if (pic.isAlphanumericOrEdited) {
             assignString(value.toPlainString())
             return false
         }
         if (pic.category == PicCategory.NUMERIC_EDITED) {
             val formatted = pic.formatEdited(value, rounded, onSizeError) ?: return true
-            val encoded = encoding.encode(formatted)
-            writeRawBytes(encoded, 0, encoded.size)
+            writeEncoded(formatted)
             return false
         }
 
@@ -191,10 +161,7 @@ class CobolField(
 
     override fun displayString(): String {
         ensureBound()
-        if (pic.category == PicCategory.ALPHANUMERIC
-            || pic.category == PicCategory.ALPHANUMERIC_EDITED
-            || pic.category == PicCategory.NUMERIC_EDITED
-        ) {
+        if (!pic.isNumeric) {
             return stringValue()
         }
         if (pic.usage == Usage.DISPLAY && pic.signed
@@ -226,6 +193,9 @@ class CobolField(
         }
     }
 
+    internal fun unsignedIntegerString(minWidth: Int = pic.integerDigits): String =
+        decimal().toBigInteger().abs().toString().padStart(minWidth, '0')
+
     internal fun compareToNonNumeric(otherBytes: ByteArray, otherOff: Int, otherLen: Int): Int {
         ensureBound()
         if (pic.usage == Usage.DISPLAY && !pic.signed) {
@@ -235,17 +205,16 @@ class CobolField(
             )
         }
         val width = maxOf(pic.integerDigits - minOf(pic.decimalScale, 0), pic.totalDigits)
-        val digits = decimal().toBigInteger().abs().toString().padStart(width, '0')
-        val encoded = encoding.encode(digits)
+        val encoded = encoding.encode(unsignedIntegerString(width))
         return encoding.compareBytes(encoded, 0, encoded.size, otherBytes, otherOff, otherLen)
     }
 
     override operator fun compareTo(other: CobolItem): Int {
         ensureBound()
         other.ensureBound()
-        val thisNum = this.pic.category == PicCategory.NUMERIC
+        val thisNum = this.pic.isNumeric
         val otherField = other as? CobolField
-        val otherNum = otherField != null && otherField.pic.category == PicCategory.NUMERIC
+        val otherNum = otherField != null && otherField.pic.isNumeric
         if (thisNum && otherNum) {
             return this.decimal().compareTo(otherField.decimal())
         }
@@ -263,7 +232,7 @@ class CobolField(
 
     override operator fun compareTo(other: String): Int {
         ensureBound()
-        if (pic.category == PicCategory.NUMERIC) {
+        if (pic.isNumeric) {
             val encoded = encoding.encode(other)
             return compareToNonNumeric(encoded, 0, encoded.size)
         }
@@ -271,7 +240,7 @@ class CobolField(
     }
 
     override operator fun compareTo(other: Number): Int =
-        if (pic.category == PicCategory.NUMERIC) {
+        if (pic.isNumeric) {
             decimal().compareTo(other.toCobolDecimal())
         } else {
             super.compareTo(other)
@@ -282,7 +251,7 @@ class CobolField(
 
     override operator fun compareTo(other: FigurativeConstant): Int {
         ensureBound()
-        if (other == FigurativeConstant.ZEROS && pic.category == PicCategory.NUMERIC) {
+        if (other == FigurativeConstant.ZEROS && pic.isNumeric) {
             return decimal().compareTo(BigDecimal.ZERO)
         }
         return super.compareTo(other)

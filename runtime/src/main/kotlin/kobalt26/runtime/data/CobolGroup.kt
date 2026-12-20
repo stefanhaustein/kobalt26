@@ -75,6 +75,7 @@ class CobolTable<T : CobolItem>(
     override val byteLength: Int = elements.sumOf { it.byteLength }
 
     init {
+        require(elements.isNotEmpty()) { "OCCURS count must be positive: ${elements.size}" }
         var offset = 0
         for (el in elements) {
             el.localOffset = offset
@@ -95,13 +96,9 @@ class CobolTable<T : CobolItem>(
 
     operator fun get(index: BigDecimal): T = get(index.toInt())
 
-    override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
-        this.buffer = buffer
-        this.absoluteOffset = baseOffset + localOffset
-        this.encoding = encoding
-        this.bound = true
+    override fun bindChildren(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
         for (el in elements) {
-            el.bindTo(buffer, this.absoluteOffset, encoding)
+            el.bindTo(buffer, baseOffset, encoding)
         }
     }
 
@@ -140,7 +137,7 @@ sealed interface ConditionMatcher {
 
     data class NumberRange(val start: BigDecimal, val end: BigDecimal) : ConditionMatcher {
         override fun matches(item: CobolItem): Boolean =
-            if (item is CobolField && item.pic.category == PicCategory.NUMERIC) {
+            if (item is CobolField && item.pic.isNumeric) {
                 val v = item.decimal()
                 v >= start && v <= end
             } else {
@@ -195,6 +192,23 @@ sealed interface ConditionMatcher {
 
 fun thru(start: Any, end: Any): ConditionMatcher = ConditionMatcher.BoundRange(start, end)
 
+private fun assignConditionValue(
+    target: CobolItem,
+    matchers: List<ConditionMatcher>,
+    falseMatcher: ConditionMatcher?,
+    value: Boolean,
+    label: String,
+) {
+    if (value) {
+        matchers.first().assignTrueValue(target)
+    } else {
+        val fm = falseMatcher ?: throw IllegalStateException(
+            "$label has no WHEN SET TO FALSE value"
+        )
+        fm.assignTrueValue(target)
+    }
+}
+
 class CobolConditionDelegate(
     private val target: CobolItem,
     private val matchers: List<ConditionMatcher>,
@@ -208,14 +222,9 @@ class CobolConditionDelegate(
         matchers.any { it.matches(target) }
 
     override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) {
-        if (value) {
-            matchers.first().assignTrueValue(target)
-        } else {
-            val fm = falseMatcher ?: throw IllegalStateException(
-                "Level-88 condition '${property.name}' has no WHEN SET TO FALSE value"
-            )
-            fm.assignTrueValue(target)
-        }
+        assignConditionValue(
+            target, matchers, falseMatcher, value, "Level-88 condition '${property.name}'",
+        )
     }
 }
 
@@ -242,15 +251,9 @@ class CobolTableCondition(
     operator fun get(index: BigDecimal): Boolean = get(index.toInt())
 
     operator fun set(index: Int, value: Boolean) {
-        val element = target[index]
-        if (value) {
-            matchers.first().assignTrueValue(element)
-        } else {
-            val fm = falseMatcher ?: throw IllegalStateException(
-                "Level-88 table condition has no WHEN SET TO FALSE value"
-            )
-            fm.assignTrueValue(element)
-        }
+        assignConditionValue(
+            target[index], matchers, falseMatcher, value, "Level-88 table condition",
+        )
     }
 
     operator fun set(index: CobolField, value: Boolean) = set(index.intValue(), value)
@@ -265,10 +268,7 @@ internal fun toConditionMatcher(spec: Any): ConditionMatcher = when (spec) {
     is FigurativeConstant -> ConditionMatcher.SingleFigurative(spec)
     is AllLiteral -> ConditionMatcher.SingleAll(spec)
     is String -> ConditionMatcher.SingleString(spec)
-    is Int -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec.toLong()))
-    is Long -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec))
-    is Double -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec))
-    is BigDecimal -> ConditionMatcher.SingleNumber(spec)
+    is Number -> ConditionMatcher.SingleNumber(spec.toCobolDecimal())
     is IntRange -> ConditionMatcher.NumberRange(
         BigDecimal.valueOf(spec.first.toLong()),
         BigDecimal.valueOf(spec.last.toLong()),
@@ -287,6 +287,23 @@ internal fun toConditionMatcher(spec: Any): ConditionMatcher = when (spec) {
         }
     }
     else -> throw IllegalArgumentException("Unsupported level-88 condition value: $spec")
+}
+
+internal fun buildCobolField(
+    picture: String,
+    usage: Usage,
+    value: Any?,
+    blankWhenZero: Boolean,
+    justifiedRight: Boolean,
+    signMode: SignMode,
+): CobolField = CobolField(
+    PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode),
+    value,
+)
+
+internal fun <T : CobolItem> buildCobolTable(times: Int, factory: () -> T): CobolTable<T> {
+    require(times > 0) { "OCCURS count must be positive: $times" }
+    return CobolTable(List(times) { factory() })
 }
 
 open class CobolGroup : CobolItem() {
@@ -308,8 +325,7 @@ open class CobolGroup : CobolItem() {
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val field = CobolField(spec, value)
+        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
         registerSequential(field)
         return ItemDelegateProvider(field)
     }
@@ -322,9 +338,9 @@ open class CobolGroup : CobolItem() {
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): CobolField {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val field = CobolField(spec, value)
+        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
         field.cobolName = "FILLER"
+        field.isFiller = true
         registerSequential(field)
         return field
     }
@@ -357,18 +373,16 @@ open class CobolGroup : CobolItem() {
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val field = CobolField(spec, value)
+        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
         registerRedefines(target, field)
         return ItemDelegateProvider(field)
     }
 
-    protected fun <T : CobolGroup> occurs(
+    protected fun <T : CobolItem> occurs(
         times: Int,
         factory: () -> T,
     ): ItemDelegateProvider<CobolTable<T>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
-        val table = CobolTable(List(times) { factory() })
+        val table = buildCobolTable(times, factory)
         registerSequential(table)
         return ItemDelegateProvider(table)
     }
@@ -382,20 +396,16 @@ open class CobolGroup : CobolItem() {
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
         val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val table = CobolTable(List(times) { CobolField(spec, value) })
-        registerSequential(table)
-        return ItemDelegateProvider(table)
+        return occurs(times) { CobolField(spec, value) }
     }
 
-    protected fun <T : CobolGroup> redefinesOccurs(
+    protected fun <T : CobolItem> redefinesOccurs(
         target: CobolItem,
         times: Int,
         factory: () -> T,
     ): ItemDelegateProvider<CobolTable<T>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
-        val table = CobolTable(List(times) { factory() })
+        val table = buildCobolTable(times, factory)
         registerRedefines(target, table)
         return ItemDelegateProvider(table)
     }
@@ -410,11 +420,8 @@ open class CobolGroup : CobolItem() {
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
-        require(times > 0) { "OCCURS count must be positive: $times" }
         val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
-        val table = CobolTable(List(times) { CobolField(spec, value) })
-        registerRedefines(target, table)
-        return ItemDelegateProvider(table)
+        return redefinesOccurs(target, times) { CobolField(spec, value) }
     }
 
     protected fun cond88(
@@ -463,13 +470,9 @@ open class CobolGroup : CobolItem() {
         children.add(ChildEntry(item, isRedefines = true))
     }
 
-    override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
-        this.buffer = buffer
-        this.absoluteOffset = baseOffset + localOffset
-        this.encoding = encoding
-        this.bound = true
+    override fun bindChildren(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
         for (entry in children) {
-            entry.item.bindTo(buffer, this.absoluteOffset, encoding)
+            entry.item.bindTo(buffer, baseOffset, encoding)
         }
     }
 
@@ -494,7 +497,7 @@ open class CobolGroup : CobolItem() {
 
     override fun initializeDefault() {
         for (entry in children) {
-            if (!entry.isRedefines && entry.item.cobolName != "FILLER") {
+            if (!entry.isRedefines && !entry.item.isFiller) {
                 entry.item.initializeDefault()
             }
         }

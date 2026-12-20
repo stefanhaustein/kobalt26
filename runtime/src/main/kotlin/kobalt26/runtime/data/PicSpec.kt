@@ -76,6 +76,14 @@ data class PicSpec(
     val signMode: SignMode = SignMode.TRAILING,
 ) {
     val totalDigits: Int get() = integerDigits + fractionalDigits
+    val isNumeric: Boolean get() = category == PicCategory.NUMERIC
+    val isNumericOrEdited: Boolean
+        get() = category == PicCategory.NUMERIC || category == PicCategory.NUMERIC_EDITED
+    val isAlphanumericOrEdited: Boolean
+        get() = category == PicCategory.ALPHANUMERIC || category == PicCategory.ALPHANUMERIC_EDITED
+    val isEdited: Boolean
+        get() = category == PicCategory.ALPHANUMERIC_EDITED
+            || category == PicCategory.NUMERIC_EDITED
 
     val byteLength: Int
         get() = when (category) {

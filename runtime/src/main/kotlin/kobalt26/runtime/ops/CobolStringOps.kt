@@ -267,8 +267,7 @@ internal object CobolStringOps {
                 for (k in pat.indices) chars[start + k] = repl[k]
             }
         }
-        val encoded = encoding.encode(String(chars))
-        target.writeRawBytes(encoded, 0, encoded.size)
+        target.writeEncoded(String(chars))
     }
 
     fun executeInspectConverting(
@@ -295,7 +294,6 @@ internal object CobolStringOps {
                 chars[i] = toStr[mapIdx]
             }
         }
-        val encoded = encoding.encode(String(chars))
-        target.writeRawBytes(encoded, 0, encoded.size)
+        target.writeEncoded(String(chars))
     }
 }

@@ -57,6 +57,8 @@ abstract class CobolItem : Comparable<CobolItem> {
     var localOffset: Int = 0
         internal set
 
+    internal var isFiller: Boolean = false
+
     abstract val byteLength: Int
 
     internal var bound: Boolean = false
@@ -64,7 +66,15 @@ abstract class CobolItem : Comparable<CobolItem> {
     internal var absoluteOffset: Int = 0
     internal var encoding: CobolEncoding = CobolEncoding.ASCII_IBM
 
-    internal abstract fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding)
+    internal fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
+        this.buffer = buffer
+        this.absoluteOffset = baseOffset + localOffset
+        this.encoding = encoding
+        this.bound = true
+        bindChildren(buffer, this.absoluteOffset, encoding)
+    }
+
+    protected open fun bindChildren(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {}
 
     internal abstract fun applyInitialValues()
 
@@ -100,6 +110,12 @@ abstract class CobolItem : Comparable<CobolItem> {
         }
     }
 
+    fun writeEncoded(text: String) {
+        ensureBound()
+        val encoded = encoding.encode(text)
+        writeRawBytes(encoded, 0, encoded.size)
+    }
+
     fun fillByte(byte: Byte) {
         ensureBound()
         buffer.fill(byte, absoluteOffset, absoluteOffset + byteLength)
@@ -107,14 +123,11 @@ abstract class CobolItem : Comparable<CobolItem> {
 
     fun fillAll(all: AllLiteral) {
         ensureBound()
-        val encoded = encoding.encode(all.expandTo(byteLength))
-        writeRawBytes(encoded, 0, encoded.size)
+        writeEncoded(all.expandTo(byteLength))
     }
 
     open fun assignString(value: String) {
-        ensureBound()
-        val encoded = encoding.encode(value)
-        writeRawBytes(encoded, 0, encoded.size)
+        writeEncoded(value)
     }
 
     open fun assignFigurative(constant: FigurativeConstant) {
@@ -136,7 +149,7 @@ abstract class CobolItem : Comparable<CobolItem> {
     override operator fun compareTo(other: CobolItem): Int {
         ensureBound()
         other.ensureBound()
-        if (other is CobolField && other.pic.category == PicCategory.NUMERIC) {
+        if (other is CobolField && other.pic.isNumeric) {
             return -other.compareToNonNumeric(buffer, absoluteOffset, byteLength)
         }
         return encoding.compareBytes(

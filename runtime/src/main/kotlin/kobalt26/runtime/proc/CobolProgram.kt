@@ -129,6 +129,32 @@ abstract class CobolProgram(
         return CobolGroup.ItemDelegateProvider(table)
     }
 
+    protected fun <T : CobolGroup> redefinesOccurs(
+        target: CobolItem,
+        times: Int,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val table = CobolTable(List(times) { factory() })
+        topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun redefinesOccurs(
+        target: CobolItem,
+        times: Int,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+        blankWhenZero: Boolean = false,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val spec = PicSpec.parse(picture, usage, blankWhenZero)
+        val table = CobolTable(List(times) { CobolField(spec, value) })
+        topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
     protected fun cond88(
         target: CobolField,
         vararg values: Any,
@@ -486,7 +512,17 @@ abstract class CobolProgram(
                     || to.pic.category == PicCategory.NUMERIC_EDITED) -> {
                     to.assignDecimal(source.decimal())
                 }
+                to.pic.category == PicCategory.ALPHANUMERIC_EDITED -> {
+                    val text = if (source.pic.category == PicCategory.NUMERIC) {
+                        source.decimal().toBigInteger().abs().toString()
+                            .padStart(source.pic.integerDigits, '0')
+                    } else {
+                        source.stringValue()
+                    }
+                    to.assignString(text)
+                }
                 (source.pic.category == PicCategory.ALPHANUMERIC
+                    || source.pic.category == PicCategory.ALPHANUMERIC_EDITED
                     || source.pic.category == PicCategory.NUMERIC_EDITED)
                     && to.pic.category == PicCategory.ALPHANUMERIC -> {
                     to.writeRawBytes(source.buffer, source.absoluteOffset, source.byteLength)
@@ -1181,55 +1217,78 @@ abstract class CobolProgram(
         CobolStringOps.executeInspectConverting(target, from, to, before, after, encoding)
     }
 
-    protected fun setIndex(index: CobolIndex, to: Int) {
-        index.value = to
+    protected fun setIndex(index: CobolIndex, to: Any) {
+        index.value = asIndexInt(to)
     }
 
-    protected fun setIndex(index: CobolIndex, to: CobolField) {
-        index.value = to.intValue()
+    protected fun setIndex(field: CobolField, to: Any) {
+        field.assignDecimal(BigDecimal.valueOf(asIndexInt(to).toLong()))
     }
 
-    protected fun setIndex(index: CobolIndex, to: CobolIndex) {
-        index.value = to.value
-    }
-
-    protected fun setIndex(indices: List<CobolIndex>, to: Any) {
+    protected fun setIndex(targets: List<Any>, to: Any) {
         val v = asIndexInt(to)
-        for (idx in indices) idx.value = v
+        for (t in targets) {
+            when (t) {
+                is CobolIndex -> t.value = v
+                is CobolField -> t.assignDecimal(BigDecimal.valueOf(v.toLong()))
+                else -> throw IllegalArgumentException("Unsupported SET target: $t")
+            }
+        }
     }
 
-    protected fun setIndexUp(index: CobolIndex, by: Int) {
-        index.value += by
+    protected fun setIndexUp(index: CobolIndex, by: Any) {
+        index.value += asIndexInt(by)
     }
 
-    protected fun setIndexUp(index: CobolIndex, by: CobolField) {
-        index.value += by.intValue()
+    protected fun setIndexUp(field: CobolField, by: Any) {
+        field.assignDecimal(field.decimal().add(BigDecimal.valueOf(asIndexInt(by).toLong())))
     }
 
-    protected fun setIndexUp(indices: List<CobolIndex>, by: Any) {
+    protected fun setIndexUp(targets: List<Any>, by: Any) {
         val delta = asIndexInt(by)
-        for (idx in indices) idx.value += delta
+        for (t in targets) {
+            when (t) {
+                is CobolIndex -> t.value += delta
+                is CobolField -> t.assignDecimal(t.decimal().add(BigDecimal.valueOf(delta.toLong())))
+                else -> throw IllegalArgumentException("Unsupported SET UP target: $t")
+            }
+        }
     }
 
-    protected fun setIndexDown(index: CobolIndex, by: Int) {
-        index.value -= by
+    protected fun setIndexDown(index: CobolIndex, by: Any) {
+        index.value -= asIndexInt(by)
     }
 
-    protected fun setIndexDown(index: CobolIndex, by: CobolField) {
-        index.value -= by.intValue()
+    protected fun setIndexDown(field: CobolField, by: Any) {
+        field.assignDecimal(field.decimal().subtract(BigDecimal.valueOf(asIndexInt(by).toLong())))
     }
 
-    protected fun setIndexDown(indices: List<CobolIndex>, by: Any) {
+    protected fun setIndexDown(targets: List<Any>, by: Any) {
         val delta = asIndexInt(by)
-        for (idx in indices) idx.value -= delta
+        for (t in targets) {
+            when (t) {
+                is CobolIndex -> t.value -= delta
+                is CobolField -> t.assignDecimal(t.decimal().subtract(BigDecimal.valueOf(delta.toLong())))
+                else -> throw IllegalArgumentException("Unsupported SET DOWN target: $t")
+            }
+        }
     }
 
     private fun asIndexInt(value: Any): Int = when (value) {
         is Int -> value
+        is BigDecimal -> value.toInt()
         is CobolField -> value.intValue()
         is CobolIndex -> value.value
         else -> throw IllegalArgumentException("Expected index value, got $value")
     }
+
+    // --- Symmetric literal/figurative equality helpers ---
+
+    protected fun FigurativeConstant.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
+    protected fun String.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
+    protected fun Int.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
+    protected fun Int.isEqualTo(other: CobolIndex): Boolean = other.isEqualTo(this)
+    protected fun BigDecimal.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
 
     protected fun search(
         table: CobolTable<*>,

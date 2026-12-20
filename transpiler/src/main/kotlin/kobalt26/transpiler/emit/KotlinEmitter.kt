@@ -129,6 +129,7 @@ class KotlinEmitter(
             line("import kobalt26.runtime.ops.StringPart")
             line("import kobalt26.runtime.ops.UnstringDelimiter")
             line("import kobalt26.runtime.proc.CobolProgram")
+            line("import kobalt26.runtime.proc.Paragraph")
         }
         line("import java.math.BigDecimal")
         line()
@@ -151,6 +152,11 @@ class KotlinEmitter(
         val propName = IdentifierMapper.toKotlinIdentifier(item.name)
         val path = ancestors + item.name
 
+        if (item.isIndex) {
+            line("${pad}val $propName by cobolIndex()")
+            return
+        }
+
         if (item.isGroup) {
             val groupClass = item.copybookClass ?: IdentifierMapper.toClassName(item.name)
             if (item.copybookClass == null) {
@@ -163,6 +169,10 @@ class KotlinEmitter(
             val delegate = when {
                 isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, ::$groupClass)"
                 isLinkage -> "linkageGroup(::$groupClass)"
+                item.redefines != null && item.occurs != null -> {
+                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
+                    "redefinesOccurs($target, ${item.occurs}, ::$groupClass)"
+                }
                 item.redefines != null -> {
                     val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
                     "redefines($target, ::$groupClass)"
@@ -181,6 +191,10 @@ class KotlinEmitter(
             val delegate = when {
                 isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $args)"
                 isLinkage -> "linkagePic($args)"
+                item.redefines != null && item.occurs != null -> {
+                    val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
+                    "redefinesOccurs($target, ${item.occurs}, $args)"
+                }
                 item.redefines != null -> {
                     val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
                     "redefines($target, $args)"
@@ -224,7 +238,7 @@ class KotlinEmitter(
     ): String {
         val parts = mutableListOf("\"${escapeString(pic)}\"")
         when (usage) {
-            UsageIr.DISPLAY -> {}
+            UsageIr.DISPLAY, UsageIr.INDEX -> {}
             UsageIr.COMP -> parts.add("usage = COMP")
             UsageIr.COMP_3 -> parts.add("usage = COMP_3")
         }
@@ -269,7 +283,7 @@ class KotlinEmitter(
     private fun emitParagraph(para: ParagraphIr, indent: Int) {
         val pad = "    ".repeat(indent)
         val propName = IdentifierMapper.toKotlinIdentifier(para.name)
-        line("${pad}val $propName by paragraph {")
+        line("${pad}val $propName: Paragraph by paragraph {")
         for (stmt in para.statements) {
             emitStatement(stmt, indent + 1)
         }

@@ -4,6 +4,7 @@ enum class UsageIr {
     DISPLAY,
     COMP,
     COMP_3,
+    INDEX,
 }
 
 enum class FileOrgIr {
@@ -56,7 +57,8 @@ data class DataItemIr(
 ) {
     val isFiller: Boolean get() = name == "FILLER"
     val isCondition: Boolean get() = level == 88
-    val isGroup: Boolean get() = pic == null && !isCondition
+    val isIndex: Boolean get() = usage == UsageIr.INDEX
+    val isGroup: Boolean get() = pic == null && !isCondition && !isIndex
 }
 
 data class RefModIr(

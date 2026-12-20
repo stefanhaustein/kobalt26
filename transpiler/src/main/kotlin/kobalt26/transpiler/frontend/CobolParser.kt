@@ -389,8 +389,9 @@ class CobolParser(
         val tok = scanner.consume(CobolTokenType.WORD).text
         return when (tok) {
             "DISPLAY" -> UsageIr.DISPLAY
-            "COMP", "COMP-4", "BINARY", "COMPUTATIONAL", "COMPUTATIONAL-4", "INDEX" -> UsageIr.COMP
+            "COMP", "COMP-4", "BINARY", "COMPUTATIONAL", "COMPUTATIONAL-4" -> UsageIr.COMP
             "COMP-3", "PACKED-DECIMAL", "COMPUTATIONAL-3" -> UsageIr.COMP_3
+            "INDEX" -> UsageIr.INDEX
             else -> throw scanner.exception("Unsupported USAGE '$tok'")
         }
     }
@@ -1417,7 +1418,7 @@ class CobolParser(
         val subscripts = mutableListOf<ExprIr>()
         var refMod: RefModIr? = null
         if (scanner.tryConsume("(")) {
-            val first = arithParser.parseExpression(scanner, Unit)
+            val first = parseSubscriptExpr()
             if (scanner.tryConsume(":")) {
                 val len = if (isSymbol(")")) null else arithParser.parseExpression(scanner, Unit)
                 scanner.consume(")")
@@ -1426,7 +1427,7 @@ class CobolParser(
                 subscripts.add(first)
                 while (!scanner.eof && !isSymbol(")")) {
                     scanner.tryConsume(",")
-                    subscripts.add(arithParser.parseExpression(scanner, Unit))
+                    subscripts.add(parseSubscriptExpr())
                 }
                 scanner.consume(")")
                 if (scanner.tryConsume("(")) {
@@ -1444,6 +1445,22 @@ class CobolParser(
             subscripts = subscripts,
             refMod = refMod,
         )
+    }
+
+    private fun parseSubscriptExpr(): ExprIr {
+        val base = parseAtomExpr()
+        if (base is ExprIr.Ref && (isSymbol("+") || isSymbol("-"))) {
+            val opTok = scanner.current
+            val nextTok = scanner.lookAhead(1)
+            // Relative indexing in COBOL uses a spaced operator (`INDEX1 + 2`);
+            // a sign glued to digits (`+3`) is the next space-separated subscript.
+            if (nextTok.pos > opTok.pos + 1) {
+                val op = scanner.consume().text
+                val rhs = parseAtomExpr()
+                return ExprIr.Binary(op, base, rhs)
+            }
+        }
+        return base
     }
 
     private fun isWord(word: String): Boolean =

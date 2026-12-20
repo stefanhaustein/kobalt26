@@ -18,6 +18,10 @@ class CobolIndex(
     operator fun minus(offset: CobolField): Int = value - offset.intValue()
     operator fun compareTo(other: Int): Int = value.compareTo(other)
     operator fun compareTo(other: CobolIndex): Int = value.compareTo(other.value)
+    operator fun compareTo(other: CobolField): Int = value.compareTo(other.intValue())
+    fun isEqualTo(other: Int): Boolean = value == other
+    fun isEqualTo(other: CobolIndex): Boolean = value == other.value
+    fun isEqualTo(other: CobolField): Boolean = value == other.intValue()
 }
 
 class CobolTable<T : CobolItem>(
@@ -236,6 +240,32 @@ open class CobolGroup : CobolItem() {
         val spec = PicSpec.parse(picture, usage, blankWhenZero)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         registerSequential(table)
+        return ItemDelegateProvider(table)
+    }
+
+    protected fun <T : CobolGroup> redefinesOccurs(
+        target: CobolItem,
+        times: Int,
+        factory: () -> T,
+    ): ItemDelegateProvider<CobolTable<T>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val table = CobolTable(List(times) { factory() })
+        registerRedefines(target, table)
+        return ItemDelegateProvider(table)
+    }
+
+    protected fun redefinesOccurs(
+        target: CobolItem,
+        times: Int,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+        blankWhenZero: Boolean = false,
+    ): ItemDelegateProvider<CobolTable<CobolField>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val spec = PicSpec.parse(picture, usage, blankWhenZero)
+        val table = CobolTable(List(times) { CobolField(spec, value) })
+        registerRedefines(target, table)
         return ItemDelegateProvider(table)
     }
 

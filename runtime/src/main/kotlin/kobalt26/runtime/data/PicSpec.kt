@@ -16,6 +16,7 @@ val COMP_3: Usage = Usage.COMP_3
 
 enum class PicCategory {
     ALPHANUMERIC,
+    ALPHANUMERIC_EDITED,
     NUMERIC,
     NUMERIC_EDITED,
 }
@@ -60,6 +61,8 @@ data class PicSpec(
     val fractionalDigits: Int,
     val charLength: Int,
     val editTokens: List<EditToken> = emptyList(),
+    val alphaEditMask: List<Char> = emptyList(),
+    val decimalScale: Int = fractionalDigits,
     val floatingChar: Char? = null,
     val blankWhenZero: Boolean = false,
 ) {
@@ -68,6 +71,7 @@ data class PicSpec(
     val byteLength: Int
         get() = when (category) {
             PicCategory.ALPHANUMERIC -> charLength
+            PicCategory.ALPHANUMERIC_EDITED -> alphaEditMask.size
             PicCategory.NUMERIC_EDITED -> editTokens.sumOf { it.width }
             PicCategory.NUMERIC -> when (usage) {
                 Usage.DISPLAY -> totalDigits
@@ -82,6 +86,25 @@ data class PicSpec(
                 }
             }
         }
+
+    fun formatAlphanumericEdited(input: String): String {
+        require(category == PicCategory.ALPHANUMERIC_EDITED) {
+            "PIC '$raw' is not alphanumeric-edited"
+        }
+        var idx = 0
+        return buildString(alphaEditMask.size) {
+            for (sym in alphaEditMask) {
+                when (sym) {
+                    'B' -> append(' ')
+                    '0' -> append('0')
+                    '/' -> append('/')
+                    else -> {
+                        append(if (idx < input.length) input[idx++] else ' ')
+                    }
+                }
+            }
+        }
+    }
 
     fun formatEdited(
         value: BigDecimal,
@@ -255,6 +278,22 @@ data class PicSpec(
                 it == "CR" || it == "DB" || (it.length == 1 && it[0] in EDIT_SYMBOLS)
             }
 
+            if (hasAlpha && expanded.any { it == "B" || it == "0" || it == "/" }) {
+                require(usage == Usage.DISPLAY) {
+                    "Alphanumeric-edited PIC '$raw' only supports USAGE DISPLAY"
+                }
+                return PicSpec(
+                    raw = raw,
+                    category = PicCategory.ALPHANUMERIC_EDITED,
+                    usage = Usage.DISPLAY,
+                    signed = false,
+                    integerDigits = 0,
+                    fractionalDigits = 0,
+                    charLength = expanded.size,
+                    alphaEditMask = expanded.map { it[0] },
+                )
+            }
+
             if (hasEdit && !hasAlpha) {
                 require(usage == Usage.DISPLAY) {
                     "Numeric-edited PIC '$raw' only supports USAGE DISPLAY"
@@ -267,11 +306,15 @@ data class PicSpec(
             var alphaCount = 0
             var intDigits = 0
             var fracDigits = 0
+            var leadingP = 0
+            var trailingP = 0
 
             for (sym in expanded) {
                 when (sym) {
                     "S" -> {
-                        require(!signed && intDigits == 0 && fracDigits == 0 && alphaCount == 0) {
+                        require(!signed && intDigits == 0 && fracDigits == 0 && alphaCount == 0
+                            && leadingP == 0
+                        ) {
                             "Sign 'S' must appear once at the start of PIC '$raw'"
                         }
                         signed = true
@@ -281,6 +324,14 @@ data class PicSpec(
                             "Implied decimal 'V' may appear once in numeric PIC '$raw'"
                         }
                         seenV = true
+                    }
+                    "P" -> {
+                        if (intDigits == 0 && fracDigits == 0) {
+                            leadingP++
+                            seenV = true
+                        } else {
+                            trailingP++
+                        }
                     }
                     "9" -> if (seenV) fracDigits++ else intDigits++
                     "X", "A" -> {
@@ -310,6 +361,11 @@ data class PicSpec(
                 )
             } else {
                 require(intDigits + fracDigits > 0) { "Numeric PIC '$raw' has no digits" }
+                val scale = when {
+                    leadingP > 0 -> leadingP + fracDigits
+                    trailingP > 0 -> -trailingP
+                    else -> fracDigits
+                }
                 PicSpec(
                     raw = raw,
                     category = PicCategory.NUMERIC,
@@ -318,6 +374,7 @@ data class PicSpec(
                     integerDigits = intDigits,
                     fractionalDigits = fracDigits,
                     charLength = 0,
+                    decimalScale = scale,
                     blankWhenZero = blankWhenZero,
                 )
             }

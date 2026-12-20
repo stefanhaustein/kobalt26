@@ -36,7 +36,10 @@ class CobolField(
         ensureBound()
         when (pic.category) {
             PicCategory.NUMERIC -> assignDecimal(BigDecimal.ZERO)
-            PicCategory.ALPHANUMERIC, PicCategory.NUMERIC_EDITED -> assignFigurative(FigurativeConstant.SPACES)
+            PicCategory.ALPHANUMERIC,
+            PicCategory.ALPHANUMERIC_EDITED,
+            PicCategory.NUMERIC_EDITED,
+            -> assignFigurative(FigurativeConstant.SPACES)
         }
     }
 
@@ -66,6 +69,11 @@ class CobolField(
         when (pic.category) {
             PicCategory.ALPHANUMERIC -> {
                 val encoded = encoding.encode(value)
+                writeRawBytes(encoded, 0, encoded.size)
+            }
+            PicCategory.ALPHANUMERIC_EDITED -> {
+                val formatted = pic.formatAlphanumericEdited(value)
+                val encoded = encoding.encode(formatted)
                 writeRawBytes(encoded, 0, encoded.size)
             }
             PicCategory.NUMERIC, PicCategory.NUMERIC_EDITED -> {
@@ -100,7 +108,7 @@ class CobolField(
         onSizeError: (() -> Unit)? = null,
     ): Boolean {
         ensureBound()
-        if (pic.category == PicCategory.ALPHANUMERIC) {
+        if (pic.category == PicCategory.ALPHANUMERIC || pic.category == PicCategory.ALPHANUMERIC_EDITED) {
             assignString(value.toPlainString())
             return false
         }
@@ -112,7 +120,7 @@ class CobolField(
         }
 
         val roundingMode = if (rounded) RoundingMode.HALF_UP else RoundingMode.DOWN
-        var scaled = value.setScale(pic.fractionalDigits, roundingMode)
+        var scaled = value.setScale(pic.decimalScale, roundingMode)
         if (!pic.signed) {
             scaled = scaled.abs()
         }
@@ -141,7 +149,10 @@ class CobolField(
 
     override fun displayString(): String {
         ensureBound()
-        if (pic.category == PicCategory.ALPHANUMERIC || pic.category == PicCategory.NUMERIC_EDITED) {
+        if (pic.category == PicCategory.ALPHANUMERIC
+            || pic.category == PicCategory.ALPHANUMERIC_EDITED
+            || pic.category == PicCategory.NUMERIC_EDITED
+        ) {
             return stringValue()
         }
         val d = decimal()
@@ -189,6 +200,8 @@ class CobolField(
 
     operator fun compareTo(other: BigDecimal): Int = decimal().compareTo(other)
 
+    operator fun compareTo(other: CobolIndex): Int = decimal().compareTo(BigDecimal.valueOf(other.value.toLong()))
+
     override operator fun compareTo(other: FigurativeConstant): Int {
         ensureBound()
         if (other == FigurativeConstant.ZEROS && pic.category == PicCategory.NUMERIC) {
@@ -204,6 +217,8 @@ class CobolField(
     fun isEqualTo(other: Double): Boolean = compareTo(other) == 0
 
     fun isEqualTo(other: BigDecimal): Boolean = compareTo(other) == 0
+
+    fun isEqualTo(other: CobolIndex): Boolean = compareTo(other) == 0
 
     operator fun plus(other: CobolField): BigDecimal = decimal().add(other.decimal())
     operator fun plus(other: Int): BigDecimal = decimal().add(BigDecimal.valueOf(other.toLong()))
@@ -261,7 +276,7 @@ class CobolField(
         if (negative && unscaled != BigInteger.ZERO) {
             unscaled = unscaled.negate()
         }
-        return BigDecimal(unscaled, pic.fractionalDigits)
+        return BigDecimal(unscaled, pic.decimalScale)
     }
 
     private fun writeComp3(unscaled: BigInteger, negative: Boolean) {
@@ -310,7 +325,7 @@ class CobolField(
         if (negative && unscaled != BigInteger.ZERO) {
             unscaled = unscaled.negate()
         }
-        return BigDecimal(unscaled, pic.fractionalDigits)
+        return BigDecimal(unscaled, pic.decimalScale)
     }
 
     private fun writeComp(unscaled: BigInteger, negative: Boolean) {
@@ -334,6 +349,6 @@ class CobolField(
                 raw = raw or mask.inv()
             }
         }
-        return BigDecimal.valueOf(raw, pic.fractionalDigits)
+        return BigDecimal.valueOf(raw, pic.decimalScale)
     }
 }

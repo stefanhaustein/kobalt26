@@ -100,4 +100,22 @@ class EditedPicAndVerbsTest {
             out.toString(),
         )
     }
+
+    @Test
+    fun scalingPAndAlphanumericEditedMasks() {
+        class ScaleAndAlphaRec : CobolGroup() {
+            val TINY by pic("SP(8)9", value = BigDecimal("0.000000007"))
+            val LARGE by pic("9(3)P(4)", value = 1230000)
+            val ALPHA_ED by pic("XXBXX0XX/XX")
+        }
+
+        val rec = ScaleAndAlphaRec().apply { bind(CobolEncoding.EBCDIC_1047) }
+        assertEquals(1, rec.TINY.byteLength)
+        assertEquals(0, BigDecimal("0.000000007").compareTo(rec.TINY.decimal()))
+        assertEquals(3, rec.LARGE.byteLength)
+        assertEquals(0, BigDecimal("1230000").compareTo(rec.LARGE.decimal()))
+
+        rec.ALPHA_ED.assignString("ABCDEFGH")
+        assertEquals("AB CD0EF/GH", rec.ALPHA_ED.displayString())
+    }
 }

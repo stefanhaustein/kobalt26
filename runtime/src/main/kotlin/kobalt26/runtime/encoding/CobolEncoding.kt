@@ -1,7 +1,16 @@
 package kobalt26.runtime.encoding
 
+import kobalt26.runtime.data.FigurativeConstant
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
+
+class AlphabetAlso internal constructor(internal val items: List<Any>)
+
+class AlphabetThru internal constructor(internal val from: Any, internal val to: Any)
+
+fun also(vararg items: Any): AlphabetAlso = AlphabetAlso(items.toList())
+
+fun alphabetThru(from: Any, to: Any): AlphabetThru = AlphabetThru(from, to)
 
 enum class ZonedSignConvention {
     EBCDIC,
@@ -13,10 +22,24 @@ class CobolEncoding(
     val charset: Charset,
     val zonedSign: ZonedSignConvention = defaultZonedSign(charset),
     val collatingOrder: ((Byte) -> Int)? = null,
+    lowValueOverride: Byte? = null,
+    highValueOverride: Byte? = null,
 ) {
     val spaceByte: Byte = " ".toByteArray(charset)[0]
     val zeroByte: Byte = "0".toByteArray(charset)[0]
     val quoteByte: Byte = "\"".toByteArray(charset)[0]
+    val plusByte: Byte = "+".toByteArray(charset)[0]
+    val minusByte: Byte = "-".toByteArray(charset)[0]
+    val lowValueByte: Byte = lowValueOverride ?: if (collatingOrder == null) {
+        0x00.toByte()
+    } else {
+        (0..255).minBy { collatingOrder.invoke(it.toByte()) }.toByte()
+    }
+    val highValueByte: Byte = highValueOverride ?: if (collatingOrder == null) {
+        0xFF.toByte()
+    } else {
+        (0..255).maxBy { collatingOrder.invoke(it.toByte()) }.toByte()
+    }
 
     fun encode(text: String): ByteArray = text.toByteArray(charset)
 
@@ -127,6 +150,87 @@ class CobolEncoding(
             if (av != bv) return av.compareTo(bv)
         }
         return 0
+    }
+
+    fun withAlphabet(vararg entries: Any): CobolEncoding {
+        val ranks = IntArray(256) { -1 }
+        var nextRank = 0
+        var firstLowByte: Int? = null
+        var lastHighByte: Int? = null
+
+        fun nativeFigurative(constant: FigurativeConstant): Int = when (constant) {
+            FigurativeConstant.SPACES -> spaceByte.toInt() and 0xFF
+            FigurativeConstant.ZEROS -> zeroByte.toInt() and 0xFF
+            FigurativeConstant.QUOTES -> quoteByte.toInt() and 0xFF
+            FigurativeConstant.LOW_VALUES -> 0x00
+            FigurativeConstant.HIGH_VALUES -> 0xFF
+        }
+
+        fun resolveSingleByte(item: Any): Int = when (item) {
+            is Int -> {
+                require(item in 1..256) { "ALPHABET ordinal out of range 1..256: $item" }
+                item - 1
+            }
+            is String -> {
+                val encoded = encode(item)
+                require(encoded.size == 1) { "Expected 1-char ALPHABET item, got '$item'" }
+                encoded[0].toInt() and 0xFF
+            }
+            is FigurativeConstant -> nativeFigurative(item)
+            else -> throw IllegalArgumentException("Unsupported ALPHABET item: $item")
+        }
+
+        fun assignByte(b: Int, rank: Int) {
+            if (ranks[b] < 0) {
+                ranks[b] = rank
+                if (firstLowByte == null) firstLowByte = b
+                lastHighByte = b
+            }
+        }
+
+        for (entry in entries) {
+            when (entry) {
+                is AlphabetAlso -> {
+                    val r = nextRank++
+                    for (sub in entry.items) {
+                        if (sub is String) {
+                            for (b in encode(sub)) assignByte(b.toInt() and 0xFF, r)
+                        } else {
+                            assignByte(resolveSingleByte(sub), r)
+                        }
+                    }
+                }
+                is AlphabetThru -> {
+                    val start = resolveSingleByte(entry.from)
+                    val end = resolveSingleByte(entry.to)
+                    val step = if (start <= end) 1 else -1
+                    var b = start
+                    while (true) {
+                        assignByte(b, nextRank++)
+                        if (b == end) break
+                        b += step
+                    }
+                }
+                is String -> {
+                    for (b in encode(entry)) assignByte(b.toInt() and 0xFF, nextRank++)
+                }
+                else -> assignByte(resolveSingleByte(entry), nextRank++)
+            }
+        }
+        for (b in 0..255) {
+            if (ranks[b] < 0) {
+                ranks[b] = nextRank++
+                if (firstLowByte == null) firstLowByte = b
+                lastHighByte = b
+            }
+        }
+        return CobolEncoding(
+            charset = charset,
+            zonedSign = zonedSign,
+            collatingOrder = { byte -> ranks[byte.toInt() and 0xFF] },
+            lowValueOverride = (firstLowByte ?: 0x00).toByte(),
+            highValueOverride = (lastHighByte ?: 0xFF).toByte(),
+        )
     }
 
     companion object {

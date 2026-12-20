@@ -265,8 +265,9 @@ open class CobolGroup : CobolItem() {
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val field = CobolField(spec, value)
         registerSequential(field)
         return ItemDelegateProvider(field)
@@ -278,8 +279,9 @@ open class CobolGroup : CobolItem() {
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolField {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val field = CobolField(spec, value)
         field.cobolName = "FILLER"
         registerSequential(field)
@@ -312,8 +314,9 @@ open class CobolGroup : CobolItem() {
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val field = CobolField(spec, value)
         registerRedefines(target, field)
         return ItemDelegateProvider(field)
@@ -336,9 +339,10 @@ open class CobolGroup : CobolItem() {
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         registerSequential(table)
         return ItemDelegateProvider(table)
@@ -363,9 +367,10 @@ open class CobolGroup : CobolItem() {
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         registerRedefines(target, table)
         return ItemDelegateProvider(table)

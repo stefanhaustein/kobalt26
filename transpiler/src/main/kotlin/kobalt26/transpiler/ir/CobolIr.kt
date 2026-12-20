@@ -7,6 +7,13 @@ enum class UsageIr {
     INDEX,
 }
 
+enum class SignModeIr {
+    TRAILING,
+    LEADING,
+    TRAILING_SEPARATE,
+    LEADING_SEPARATE,
+}
+
 enum class FileOrgIr {
     SEQUENTIAL,
     LINE_SEQUENTIAL,
@@ -52,6 +59,7 @@ data class DataItemIr(
     val value: ValueSpecIr? = null,
     val blankWhenZero: Boolean = false,
     val justifiedRight: Boolean = false,
+    val signMode: SignModeIr? = null,
     val redefines: String? = null,
     val occurs: Int? = null,
     val indexedBy: List<String> = emptyList(),
@@ -339,6 +347,18 @@ data class ParagraphIr(
     val isSection: Boolean = false,
 )
 
+sealed interface AlphabetAtomIr {
+    data class Literal(val text: String) : AlphabetAtomIr
+    data class Ordinal(val value: Int) : AlphabetAtomIr
+    data class Figurative(val name: String) : AlphabetAtomIr
+}
+
+sealed interface AlphabetEntryIr {
+    data class Single(val atom: AlphabetAtomIr) : AlphabetEntryIr
+    data class Range(val from: AlphabetAtomIr, val to: AlphabetAtomIr) : AlphabetEntryIr
+    data class Also(val atoms: List<AlphabetAtomIr>) : AlphabetEntryIr
+}
+
 data class CobolProgramIr(
     val programId: String,
     val fileSelects: List<FileSelectIr> = emptyList(),
@@ -349,4 +369,5 @@ data class CobolProgramIr(
     val paragraphs: List<ParagraphIr>,
     val mutableConditions: Set<List<String>> = emptySet(),
     val indices: List<String> = emptyList(),
+    val programCollatingAlphabet: List<AlphabetEntryIr>? = null,
 )

@@ -4,6 +4,7 @@ import kobalt26.transpiler.emit.IdentifierMapper
 import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.FileDescIr
+import kobalt26.transpiler.ir.SignModeIr
 import kobalt26.transpiler.ir.UsageIr
 import kobalt26.transpiler.ir.ValueSpecIr
 import org.kobjects.parsek.tokenizer.Scanner
@@ -159,6 +160,7 @@ internal class DataDivisionParser(
         var value: ValueSpecIr? = null
         var blankWhenZero = false
         var justifiedRight = false
+        var signMode: SignModeIr? = null
         var redefines: String? = null
         var occurs: Int? = null
         val indexedBy = mutableListOf<String>()
@@ -199,16 +201,10 @@ internal class DataDivisionParser(
                 }
                 scanner.tryConsume("SIGN") -> {
                     scanner.tryConsume("IS")
-                    scanner.tryConsume("LEADING") || scanner.tryConsume("TRAILING")
-                    if (scanner.tryConsume("SEPARATE")) {
-                        scanner.tryConsume("CHARACTER")
-                    }
+                    signMode = parseSignMode()
                 }
                 scanner.isWord("LEADING") || scanner.isWord("TRAILING") -> {
-                    scanner.consume()
-                    if (scanner.tryConsume("SEPARATE")) {
-                        scanner.tryConsume("CHARACTER")
-                    }
+                    signMode = parseSignMode()
                 }
                 scanner.tryConsume("REDEFINES") -> {
                     redefines = scanner.consume(CobolTokenType.WORD).text
@@ -247,6 +243,7 @@ internal class DataDivisionParser(
             value = value,
             blankWhenZero = blankWhenZero,
             justifiedRight = justifiedRight,
+            signMode = signMode,
             redefines = redefines,
             occurs = occurs,
             indexedBy = indexedBy,
@@ -261,6 +258,28 @@ internal class DataDivisionParser(
             "COMP-3", "PACKED-DECIMAL", "COMPUTATIONAL-3" -> UsageIr.COMP_3
             "INDEX" -> UsageIr.INDEX
             else -> throw scanner.exception("Unsupported USAGE '$tok'")
+        }
+    }
+
+    private fun parseSignMode(): SignModeIr {
+        val leading = when {
+            scanner.tryConsume("LEADING") -> true
+            scanner.tryConsume("TRAILING") -> false
+            else -> throw scanner.exception(
+                "Expected LEADING or TRAILING in SIGN clause, got '${scanner.current.text}'"
+            )
+        }
+        val separate = if (scanner.tryConsume("SEPARATE")) {
+            scanner.tryConsume("CHARACTER")
+            true
+        } else {
+            false
+        }
+        return when {
+            leading && separate -> SignModeIr.LEADING_SEPARATE
+            leading -> SignModeIr.LEADING
+            separate -> SignModeIr.TRAILING_SEPARATE
+            else -> SignModeIr.TRAILING
         }
     }
 
@@ -339,20 +358,34 @@ internal class DataDivisionParser(
 
     private fun buildDataHierarchy(flat: List<DataItemIr>): List<DataItemIr> {
         class Node(val item: DataItemIr, val children: MutableList<Node> = mutableListOf()) {
-            fun toIr(inheritedUsage: UsageIr? = null): DataItemIr {
+            fun toIr(
+                inheritedUsage: UsageIr? = null,
+                inheritedSignMode: SignModeIr? = null,
+            ): DataItemIr {
                 val effectiveUsage =
                     if (!item.explicitUsage && inheritedUsage != null && !item.isCondition) {
                         inheritedUsage
                     } else {
                         item.usage
                     }
+                val effectiveSignMode =
+                    if (item.signMode == null && inheritedSignMode != null && !item.isCondition) {
+                        inheritedSignMode
+                    } else {
+                        item.signMode
+                    }
                 val nextInherited = if (effectiveUsage != UsageIr.DISPLAY) effectiveUsage else null
                 return if (children.isEmpty()) {
-                    if (effectiveUsage == item.usage) item else item.copy(usage = effectiveUsage)
+                    if (effectiveUsage == item.usage && effectiveSignMode == item.signMode) {
+                        item
+                    } else {
+                        item.copy(usage = effectiveUsage, signMode = effectiveSignMode)
+                    }
                 } else {
                     item.copy(
                         usage = effectiveUsage,
-                        children = children.map { it.toIr(nextInherited) },
+                        signMode = effectiveSignMode,
+                        children = children.map { it.toIr(nextInherited, effectiveSignMode) },
                     )
                 }
             }

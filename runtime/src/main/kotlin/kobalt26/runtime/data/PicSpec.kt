@@ -14,6 +14,13 @@ val DISPLAY: Usage = Usage.DISPLAY
 val COMP: Usage = Usage.COMP
 val COMP_3: Usage = Usage.COMP_3
 
+enum class SignMode {
+    TRAILING,
+    LEADING,
+    TRAILING_SEPARATE,
+    LEADING_SEPARATE,
+}
+
 enum class PicCategory {
     ALPHANUMERIC,
     ALPHANUMERIC_EDITED,
@@ -66,6 +73,7 @@ data class PicSpec(
     val floatingChar: Char? = null,
     val blankWhenZero: Boolean = false,
     val justifiedRight: Boolean = false,
+    val signMode: SignMode = SignMode.TRAILING,
 ) {
     val totalDigits: Int get() = integerDigits + fractionalDigits
 
@@ -75,7 +83,13 @@ data class PicSpec(
             PicCategory.ALPHANUMERIC_EDITED -> alphaEditMask.size
             PicCategory.NUMERIC_EDITED -> editTokens.sumOf { it.width }
             PicCategory.NUMERIC -> when (usage) {
-                Usage.DISPLAY -> totalDigits
+                Usage.DISPLAY -> if (signed && (signMode == SignMode.LEADING_SEPARATE
+                        || signMode == SignMode.TRAILING_SEPARATE)
+                ) {
+                    totalDigits + 1
+                } else {
+                    totalDigits
+                }
                 Usage.COMP_3 -> (totalDigits / 2) + 1
                 Usage.COMP -> when (totalDigits) {
                     in 1..4 -> 2
@@ -158,6 +172,7 @@ data class PicSpec(
         var fracIdx = 0
         var inFraction = false
         var significant = false
+        var seenCheckProtect = false
         val suppressFill = if (hasCheckProtect) '*' else ' '
         val floatSignChar: Char? = when (floatingChar) {
             '+' -> if (negative) '-' else '+'
@@ -203,7 +218,12 @@ data class PicSpec(
                     }
                 }
                 EditTokenKind.DIGIT_Z, EditTokenKind.DIGIT_STAR -> {
-                    val fill = if (tok.kind == EditTokenKind.DIGIT_STAR) '*' else ' '
+                    val fill = if (tok.kind == EditTokenKind.DIGIT_STAR) {
+                        seenCheckProtect = true
+                        '*'
+                    } else {
+                        ' '
+                    }
                     if (!inFraction) {
                         val d = intDigits[intIdx++]
                         if (d != '0') significant = true
@@ -232,13 +252,13 @@ data class PicSpec(
                     out[outPos++] = if (significant) ',' else suppressFill
                 }
                 EditTokenKind.SLASH -> {
-                    out[outPos++] = '/'
+                    out[outPos++] = if (seenCheckProtect && !significant) '*' else '/'
                 }
                 EditTokenKind.SPACE_B -> {
-                    out[outPos++] = ' '
+                    out[outPos++] = if (seenCheckProtect && !significant) '*' else ' '
                 }
                 EditTokenKind.ZERO_INSERT -> {
-                    out[outPos++] = '0'
+                    out[outPos++] = if (seenCheckProtect && !significant) '*' else '0'
                 }
                 EditTokenKind.FIXED_PLUS -> {
                     out[outPos++] = if (negative) '-' else '+'
@@ -348,6 +368,7 @@ data class PicSpec(
             usage: Usage = Usage.DISPLAY,
             blankWhenZero: Boolean = false,
             justifiedRight: Boolean = false,
+            signMode: SignMode = SignMode.TRAILING,
         ): PicSpec {
             val text = raw.trim().uppercase()
             require(text.isNotEmpty()) { "PIC string must not be empty" }
@@ -457,6 +478,7 @@ data class PicSpec(
                     charLength = 0,
                     decimalScale = scale,
                     blankWhenZero = blankWhenZero,
+                    signMode = signMode,
                 )
             }
         }

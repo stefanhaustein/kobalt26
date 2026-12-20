@@ -197,6 +197,12 @@ class CobolField(
         ) {
             return stringValue()
         }
+        if (pic.usage == Usage.DISPLAY && pic.signed
+            && (pic.signMode == SignMode.LEADING_SEPARATE
+                || pic.signMode == SignMode.TRAILING_SEPARATE)
+        ) {
+            return stringValue()
+        }
         val d = decimal()
         val negative = d.signum() < 0
         val displayWidth = if (pic.usage == Usage.COMP) {
@@ -213,25 +219,55 @@ class CobolField(
             return digits
         }
         val sign = if (negative) "-" else "+"
-        return when (pic.usage) {
-            Usage.DISPLAY -> digits + sign
-            Usage.COMP_3, Usage.COMP -> sign + digits
+        return when {
+            pic.usage != Usage.DISPLAY -> sign + digits
+            pic.signMode == SignMode.LEADING -> sign + digits
+            else -> digits + sign
         }
+    }
+
+    internal fun compareToNonNumeric(otherBytes: ByteArray, otherOff: Int, otherLen: Int): Int {
+        ensureBound()
+        if (pic.usage == Usage.DISPLAY && !pic.signed) {
+            return encoding.compareBytes(
+                buffer, absoluteOffset, byteLength,
+                otherBytes, otherOff, otherLen,
+            )
+        }
+        val width = maxOf(pic.integerDigits - minOf(pic.decimalScale, 0), pic.totalDigits)
+        val digits = decimal().toBigInteger().abs().toString().padStart(width, '0')
+        val encoded = encoding.encode(digits)
+        return encoding.compareBytes(encoded, 0, encoded.size, otherBytes, otherOff, otherLen)
     }
 
     override operator fun compareTo(other: CobolItem): Int {
         ensureBound()
         other.ensureBound()
-        if (this.pic.category == PicCategory.NUMERIC
-            && other is CobolField
-            && other.pic.category == PicCategory.NUMERIC
-        ) {
-            return this.decimal().compareTo(other.decimal())
+        val thisNum = this.pic.category == PicCategory.NUMERIC
+        val otherField = other as? CobolField
+        val otherNum = otherField != null && otherField.pic.category == PicCategory.NUMERIC
+        if (thisNum && otherNum) {
+            return this.decimal().compareTo(otherField.decimal())
+        }
+        if (thisNum) {
+            return compareToNonNumeric(other.buffer, other.absoluteOffset, other.byteLength)
+        }
+        if (otherNum) {
+            return -otherField.compareToNonNumeric(buffer, absoluteOffset, byteLength)
         }
         return encoding.compareBytes(
             buffer, absoluteOffset, byteLength,
             other.buffer, other.absoluteOffset, other.byteLength,
         )
+    }
+
+    override operator fun compareTo(other: String): Int {
+        ensureBound()
+        if (pic.category == PicCategory.NUMERIC) {
+            val encoded = encoding.encode(other)
+            return compareToNonNumeric(encoded, 0, encoded.size)
+        }
+        return super.compareTo(other)
     }
 
     override operator fun compareTo(other: Number): Int =
@@ -271,34 +307,98 @@ class CobolField(
 
     private fun writeDisplayNumeric(unscaled: BigInteger, negative: Boolean) {
         val digits = unscaled.toString().padStart(pic.totalDigits, '0')
-        for (i in 0 until pic.totalDigits - 1) {
-            buffer[absoluteOffset + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+        if (!pic.signed) {
+            for (i in 0 until pic.totalDigits) {
+                buffer[absoluteOffset + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+            }
+            return
         }
-        val lastDigit = digits[pic.totalDigits - 1] - '0'
-        buffer[absoluteOffset + pic.totalDigits - 1] = if (pic.signed) {
-            encoding.encodeSignedDigit(lastDigit, negative)
-        } else {
-            encoding.encodeUnsignedDigit(lastDigit)
+        when (pic.signMode) {
+            SignMode.TRAILING -> {
+                for (i in 0 until pic.totalDigits - 1) {
+                    buffer[absoluteOffset + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+                }
+                val lastDigit = digits[pic.totalDigits - 1] - '0'
+                buffer[absoluteOffset + pic.totalDigits - 1] =
+                    encoding.encodeSignedDigit(lastDigit, negative)
+            }
+            SignMode.LEADING -> {
+                val firstDigit = digits[0] - '0'
+                buffer[absoluteOffset] = encoding.encodeSignedDigit(firstDigit, negative)
+                for (i in 1 until pic.totalDigits) {
+                    buffer[absoluteOffset + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+                }
+            }
+            SignMode.TRAILING_SEPARATE -> {
+                for (i in 0 until pic.totalDigits) {
+                    buffer[absoluteOffset + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+                }
+                buffer[absoluteOffset + pic.totalDigits] =
+                    if (negative) encoding.minusByte else encoding.plusByte
+            }
+            SignMode.LEADING_SEPARATE -> {
+                buffer[absoluteOffset] = if (negative) encoding.minusByte else encoding.plusByte
+                for (i in 0 until pic.totalDigits) {
+                    buffer[absoluteOffset + 1 + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+                }
+            }
         }
     }
 
     private fun readDisplayNumeric(): BigDecimal {
         val sb = StringBuilder(pic.totalDigits)
-        for (i in 0 until pic.totalDigits - 1) {
-            sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + i]))
-        }
-        val lastByte = buffer[absoluteOffset + pic.totalDigits - 1]
-        val (lastDigit, negative) = if (pic.signed) {
-            encoding.decodeSignedDigit(lastByte)
+        var negative = false
+        if (!pic.signed) {
+            for (i in 0 until pic.totalDigits) {
+                sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + i]))
+            }
         } else {
-            encoding.decodeUnsignedDigit(lastByte) to false
+            when (pic.signMode) {
+                SignMode.TRAILING -> {
+                    for (i in 0 until pic.totalDigits - 1) {
+                        sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + i]))
+                    }
+                    val lastByte = buffer[absoluteOffset + pic.totalDigits - 1]
+                    val (lastDigit, neg) = encoding.decodeSignedDigit(lastByte)
+                    sb.append(lastDigit)
+                    negative = neg
+                }
+                SignMode.LEADING -> {
+                    val (firstDigit, neg) = encoding.decodeSignedDigit(buffer[absoluteOffset])
+                    sb.append(firstDigit)
+                    negative = neg
+                    for (i in 1 until pic.totalDigits) {
+                        sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + i]))
+                    }
+                }
+                SignMode.TRAILING_SEPARATE -> {
+                    for (i in 0 until pic.totalDigits) {
+                        sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + i]))
+                    }
+                    negative = decodeSeparateSign(buffer[absoluteOffset + pic.totalDigits])
+                }
+                SignMode.LEADING_SEPARATE -> {
+                    negative = decodeSeparateSign(buffer[absoluteOffset])
+                    for (i in 0 until pic.totalDigits) {
+                        sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + 1 + i]))
+                    }
+                }
+            }
         }
-        sb.append(lastDigit)
         var unscaled = BigInteger(sb.toString())
         if (negative && unscaled != BigInteger.ZERO) {
             unscaled = unscaled.negate()
         }
         return BigDecimal(unscaled, pic.decimalScale)
+    }
+
+    private fun decodeSeparateSign(byte: Byte): Boolean = when (byte) {
+        encoding.minusByte -> true
+        encoding.plusByte -> false
+        else -> {
+            val hex = (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
+            throw IllegalArgumentException("Invalid separate sign byte 0x$hex in '$cobolName'")
+        }
     }
 
     private fun writeComp3(unscaled: BigInteger, negative: Boolean) {

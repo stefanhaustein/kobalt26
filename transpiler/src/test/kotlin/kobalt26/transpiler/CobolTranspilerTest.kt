@@ -387,4 +387,47 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("from = { 10 },"), kt)
         assertTrue(kt.contains("by = { 20 },"), kt)
     }
+
+    @Test
+    fun signInheritanceLeadingZeroCompareAndCollatingSequence() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. SIGN-COL.
+            |       ENVIRONMENT DIVISION.
+            |       CONFIGURATION SECTION.
+            |       OBJECT-COMPUTER.
+            |           TEST-MACHINE
+            |           PROGRAM COLLATING SEQUENCE IS SEQ-1.
+            |       SPECIAL-NAMES.
+            |           ALPHABET SEQ-1 IS "F" "U" "N"
+            |               ALSO HIGH-VALUE ALSO LOW-VALUE "Y".
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  GRP SIGN TRAILING.
+            |           05  A PIC S9(4).
+            |           05  SUB SIGN LEADING SEPARATE.
+            |               10  B PIC S9(4).
+            |               10  C PIC X(4).
+            |       01  NUM-GRP.
+            |           05  G1 PIC 9(4).
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           IF NUM-GRP = 0123
+            |               DISPLAY "OK"
+            |           END-IF.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(
+            kt.contains(
+                "encoding.withAlphabet(\"F\", \"U\", also(\"N\", HIGH_VALUES, LOW_VALUES), \"Y\")"
+            ),
+            kt,
+        )
+        assertTrue(kt.contains("val A by pic(\"S9(4)\")"), kt)
+        assertTrue(kt.contains("val B by pic(\"S9(4)\", signMode = SignMode.LEADING_SEPARATE)"), kt)
+        assertTrue(kt.contains("val C by pic(\"X(4)\")"), kt)
+        assertTrue(kt.contains("if (NUM_GRP.isEqualTo(\"0123\"))"), kt)
+    }
 }

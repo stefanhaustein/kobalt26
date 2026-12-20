@@ -198,14 +198,45 @@ class SymbolResolver(private val program: CobolProgramIr) {
         return true
     }
 
+    private fun isNonNumericRef(expr: ExprIr): Boolean {
+        val ref = (expr as? ExprIr.Ref)?.ref ?: return false
+        if (ref.refMod != null) return true
+        val item = itemsByPath[ref.resolvedPath] ?: return false
+        if (item.isGroup) return true
+        val pic = item.pic ?: return false
+        val cat = PicSpec.parse(pic, blankWhenZero = item.blankWhenZero).category
+        return cat != PicCategory.NUMERIC
+    }
+
+    private fun integerLitAsString(expr: ExprIr): ExprIr {
+        val raw = (expr as? ExprIr.NumberLit)?.text ?: return expr
+        val unsigned = if (raw.startsWith("+") || raw.startsWith("-")) raw.substring(1) else raw
+        return if (unsigned.isNotEmpty() && unsigned.all(Char::isDigit)) {
+            ExprIr.StringLit(unsigned)
+        } else {
+            expr
+        }
+    }
+
     private fun resolveExpr(expr: ExprIr): ExprIr = when (expr) {
         is ExprIr.Ref -> ExprIr.Ref(resolveRef(expr.ref))
         is ExprIr.StringLit, is ExprIr.AllLit, is ExprIr.NumberLit, is ExprIr.Figurative -> expr
         is ExprIr.Unary -> expr.copy(operand = resolveExpr(expr.operand))
-        is ExprIr.Binary -> expr.copy(
-            left = resolveExpr(expr.left),
-            right = resolveExpr(expr.right),
-        )
+        is ExprIr.Binary -> {
+            val left = resolveExpr(expr.left)
+            val right = resolveExpr(expr.right)
+            if (expr.op in COMPARISON_OPS) {
+                val adjLeft = if (isNonNumericRef(right)) integerLitAsString(left) else left
+                val adjRight = if (isNonNumericRef(left)) integerLitAsString(right) else right
+                expr.copy(left = adjLeft, right = adjRight)
+            } else {
+                expr.copy(left = left, right = right)
+            }
+        }
+    }
+
+    companion object {
+        private val COMPARISON_OPS = setOf("=", "<>", "<", ">", "<=", ">=")
     }
 
     private fun resolveStatement(stmt: StatementIr): StatementIr = when (stmt) {

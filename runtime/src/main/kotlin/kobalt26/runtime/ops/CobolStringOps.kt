@@ -31,8 +31,10 @@ internal object CobolStringOps {
             FigurativeConstant.SPACES -> " "
             FigurativeConstant.ZEROS -> "0"
             FigurativeConstant.QUOTES -> "\""
-            FigurativeConstant.LOW_VALUES -> "\u0000"
-            FigurativeConstant.HIGH_VALUES -> encoding.decode(byteArrayOf(0xFF.toByte()), 0, 1)
+            FigurativeConstant.LOW_VALUES ->
+                encoding.decode(byteArrayOf(encoding.lowValueByte), 0, 1)
+            FigurativeConstant.HIGH_VALUES ->
+                encoding.decode(byteArrayOf(encoding.highValueByte), 0, 1)
         }
         else -> value.toString()
     }

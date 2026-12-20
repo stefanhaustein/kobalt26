@@ -1,5 +1,7 @@
 package kobalt26.transpiler.frontend
 
+import kobalt26.transpiler.ir.AlphabetAtomIr
+import kobalt26.transpiler.ir.AlphabetEntryIr
 import kobalt26.transpiler.ir.CobolProgramIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.FieldRefIr
@@ -20,10 +22,10 @@ class CobolParser(
 
     fun parseProgram(): CobolProgramIr {
         val programId = parseIdentificationDivision()
-        val fileSelects = if (scanner.isWord("ENVIRONMENT")) {
+        val (fileSelects, collatingAlphabet) = if (scanner.isWord("ENVIRONMENT")) {
             parseEnvironmentDivision()
         } else {
-            emptyList()
+            emptyList<FileSelectIr>() to null
         }
         val (fileDescs, workingStorage, linkageSection) = if (scanner.isWord("DATA")) {
             dataParser.parseDataDivision()
@@ -43,6 +45,7 @@ class CobolParser(
             linkageItems = linkageSection,
             usingParams = usingParams,
             paragraphs = paragraphs,
+            programCollatingAlphabet = collatingAlphabet,
         )
         return SymbolResolver(raw).resolve()
     }
@@ -66,13 +69,21 @@ class CobolParser(
         return id
     }
 
-    private fun parseEnvironmentDivision(): List<FileSelectIr> {
+    private fun parseEnvironmentDivision(): Pair<List<FileSelectIr>, List<AlphabetEntryIr>?> {
         scanner.consume("ENVIRONMENT")
         scanner.consume("DIVISION")
         scanner.consume(".")
         val selects = mutableListOf<FileSelectIr>()
+        var collatingName: String? = null
+        val alphabets = mutableMapOf<String, List<AlphabetEntryIr>?>()
         while (!scanner.eof && !scanner.isWord("DATA") && !scanner.isWord("PROCEDURE")) {
             when {
+                scanner.isWord("OBJECT-COMPUTER") -> {
+                    collatingName = parseObjectComputer() ?: collatingName
+                }
+                scanner.isWord("SPECIAL-NAMES") -> {
+                    parseSpecialNames(alphabets)
+                }
                 scanner.isWord("INPUT-OUTPUT") -> {
                     scanner.consume("INPUT-OUTPUT")
                     scanner.consume("SECTION")
@@ -88,8 +99,113 @@ class CobolParser(
                 else -> scanner.consume()
             }
         }
-        return selects
+        return selects to collatingName?.let { alphabets[it] }
     }
+
+    private fun parseObjectComputer(): String? {
+        scanner.consume("OBJECT-COMPUTER")
+        scanner.consume(".")
+        var collatingName: String? = null
+        while (!scanner.eof && !scanner.isSymbol(".") && !isEnvHeaderStart()) {
+            when {
+                scanner.tryConsume("PROGRAM") -> {
+                    if (scanner.tryConsume("COLLATING")) {
+                        scanner.tryConsume("SEQUENCE")
+                        scanner.tryConsume("IS")
+                        collatingName = scanner.consume(CobolTokenType.WORD).text
+                    }
+                }
+                scanner.tryConsume("COLLATING") -> {
+                    scanner.tryConsume("SEQUENCE")
+                    scanner.tryConsume("IS")
+                    collatingName = scanner.consume(CobolTokenType.WORD).text
+                }
+                else -> scanner.consume()
+            }
+        }
+        scanner.tryConsume(".")
+        return collatingName
+    }
+
+    private fun parseSpecialNames(alphabets: MutableMap<String, List<AlphabetEntryIr>?>) {
+        scanner.consume("SPECIAL-NAMES")
+        scanner.consume(".")
+        while (!scanner.eof && !scanner.isSymbol(".") && !isEnvHeaderStart()) {
+            if (scanner.tryConsume("ALPHABET")) {
+                val name = scanner.consume(CobolTokenType.WORD).text
+                scanner.tryConsume("IS")
+                alphabets[name] = parseAlphabetSpec()
+            } else {
+                scanner.consume()
+            }
+        }
+        scanner.tryConsume(".")
+    }
+
+    private fun parseAlphabetSpec(): List<AlphabetEntryIr>? {
+        if (scanner.tryConsume("NATIVE") || scanner.tryConsume("STANDARD-1")
+            || scanner.tryConsume("STANDARD-2") || scanner.tryConsume("EBCDIC")
+        ) {
+            return null
+        }
+        val entries = mutableListOf<AlphabetEntryIr>()
+        while (!scanner.eof && isAlphabetAtomStart()) {
+            val first = parseAlphabetAtom()
+            when {
+                scanner.tryConsume("THRU") || scanner.tryConsume("THROUGH") -> {
+                    val second = parseAlphabetAtom()
+                    entries.add(AlphabetEntryIr.Range(first, second))
+                }
+                scanner.isWord("ALSO") -> {
+                    val group = mutableListOf(first)
+                    while (scanner.tryConsume("ALSO")) {
+                        group.add(parseAlphabetAtom())
+                    }
+                    entries.add(AlphabetEntryIr.Also(group))
+                }
+                else -> entries.add(AlphabetEntryIr.Single(first))
+            }
+        }
+        return entries
+    }
+
+    private fun isAlphabetAtomStart(): Boolean {
+        val tok = scanner.current
+        return tok.type == CobolTokenType.STRING
+            || (tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit))
+            || (tok.type == CobolTokenType.WORD && isFigurativeWord(tok.text))
+    }
+
+    private fun isFigurativeWord(word: String): Boolean =
+        word in FIGURATIVE_NAMES || word == "QUOTE" || word == "QUOTES"
+
+    private fun parseAlphabetAtom(): AlphabetAtomIr {
+        val tok = scanner.current
+        return when {
+            tok.type == CobolTokenType.STRING -> {
+                scanner.consume()
+                AlphabetAtomIr.Literal(unquoteCobol(tok.text))
+            }
+            tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
+                scanner.consume()
+                AlphabetAtomIr.Ordinal(tok.text.toInt())
+            }
+            tok.type == CobolTokenType.WORD && (tok.text == "QUOTE" || tok.text == "QUOTES") -> {
+                scanner.consume()
+                AlphabetAtomIr.Figurative("QUOTES")
+            }
+            tok.type == CobolTokenType.WORD && tok.text in FIGURATIVE_NAMES -> {
+                scanner.consume()
+                AlphabetAtomIr.Figurative(normalizeFigurative(tok.text))
+            }
+            else -> throw scanner.exception("Unsupported ALPHABET item '${tok.text}'")
+        }
+    }
+
+    private fun isEnvHeaderStart(): Boolean =
+        scanner.isWord("SPECIAL-NAMES") || scanner.isWord("INPUT-OUTPUT")
+            || scanner.isWord("FILE-CONTROL") || scanner.isWord("I-O-CONTROL")
+            || scanner.isWord("DATA") || scanner.isWord("PROCEDURE")
 
     private fun parseSelectClause(): FileSelectIr {
         scanner.consume("SELECT")

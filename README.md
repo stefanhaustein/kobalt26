@@ -160,11 +160,12 @@ verified against `cobc -std=ibm`.
 ### Implemented in the prototype
 
 - **Data division** (runtime): CobolGroup backed by a contiguous byte array, `pic("...")` covering
-  X, A, 9, S9, V, P, COMP-3, COMP, numeric-edited and alphanumeric-edited masks, BLANK WHEN ZERO,
-  REDEFINES, FILLER groups, elementary and group-level 88 conditions (cond88 supporting SET ... TO
-  TRUE, value ranges, and ALL literals), fixed-size 1-based multi-dimensional OCCURS with INDEXED BY
-  (CobolIndex), shared copybook classes, LINKAGE SECTION, and CobolEncoding for both EBCDIC and
-  ASCII.
+  X, A, 9, S9, V, P, COMP-3, COMP, SIGN LEADING/TRAILING (including SEPARATE), numeric-edited and
+  alphanumeric-edited masks, BLANK WHEN ZERO, JUSTIFIED RIGHT, REDEFINES, FILLER groups, elementary
+  and group-level 88 conditions (cond88 supporting SET ... TO TRUE, value ranges, and ALL literals),
+  fixed-size 1-based multi-dimensional OCCURS with INDEXED BY (CobolIndex), shared copybook
+  classes, LINKAGE SECTION, and CobolEncoding for EBCDIC, ASCII, and custom ALPHABET / PROGRAM
+  COLLATING SEQUENCE definitions.
 
 - **Control flow** (runtime): Ordered paragraph methods registered via `registerProcedure()`
   (chunked automatically for large programs) with implicit fall-through, PERFORM, PERFORM ... THRU,
@@ -205,16 +206,13 @@ verified against `cobc -std=ibm`.
 The opt-in NIST COBOL-85 runner exercises the `NC` (nucleus) module from `newcob.val` as a
 diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 
-| Stage | Count |
-|---|---|
-| Extracted NC programs | 95 |
-| Transpiled to Kotlin | 66 / 95 |
-| Compiled with kotlinc | 66 / 66 |
-| Executed to completion | 66 / 66 |
-| Passed with 0 `FAIL*` lines | 59 / 66 |
-
-The remaining gaps are mainly out-of-scope or unimplemented COBOL features (such as ACCEPT, ALTER,
-level-66 RENAMES, SIGN SEPARATE, and custom ALPHABET / PROGRAM COLLATING SEQUENCE clauses).
+| Stage | Count | Notes |
+|---|---|---|
+| Extracted NC programs | 95 | |
+| Transpiled to Kotlin | 66 / 95 | Remaining 29 use out-of-scope or unimplemented features (such as ACCEPT, ALTER, level-66 RENAMES, and switch-status conditions) |
+| Compiled with kotlinc | 66 / 66 | |
+| Executed to completion | 66 / 66 | |
+| Passed with 0 `FAIL*` lines | 64 / 66 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

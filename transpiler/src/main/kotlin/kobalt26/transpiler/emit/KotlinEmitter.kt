@@ -1,10 +1,13 @@
 package kobalt26.transpiler.emit
 
+import kobalt26.transpiler.ir.AlphabetAtomIr
+import kobalt26.transpiler.ir.AlphabetEntryIr
 import kobalt26.transpiler.ir.CobolProgramIr
 import kobalt26.transpiler.ir.ConditionEntryIr
 import kobalt26.transpiler.ir.DataItemIr
 import kobalt26.transpiler.ir.FileOrgIr
 import kobalt26.transpiler.ir.ParagraphIr
+import kobalt26.transpiler.ir.SignModeIr
 import kobalt26.transpiler.ir.UsageIr
 import kobalt26.transpiler.ir.ValueSpecIr
 
@@ -47,11 +50,13 @@ class KotlinEmitter(
         useImport("kobalt26.runtime.io.LocalCobolFileSystem")
         useImport("kobalt26.runtime.proc.CobolProgram")
 
+        val encodingExpr = program.programCollatingAlphabet?.let(::renderAlphabetEncoding)
+            ?: "encoding"
         line("class $className(")
         line("    encoding: CobolEncoding = CobolEncoding.ASCII_IBM,")
         line("    output: Appendable = System.out,")
         line("    fileSystem: CobolFileSystem = LocalCobolFileSystem(),")
-        line(") : CobolProgram(encoding, output, fileSystem) {")
+        line(") : CobolProgram($encodingExpr, output, fileSystem) {")
         line()
 
         val selectByFile = program.fileSelects.associateBy { it.fileName }
@@ -230,6 +235,7 @@ class KotlinEmitter(
         if (item.name == "FILLER" && item.pic != null) {
             val args = buildPicArgs(
                 item.pic, item.usage, item.value, item.blankWhenZero, item.justifiedRight,
+                item.signMode,
             )
             line("${pad}init { filler($args) }")
             return
@@ -314,6 +320,7 @@ class KotlinEmitter(
                 if (isLinkage) null else item.value,
                 item.blankWhenZero,
                 item.justifiedRight,
+                item.signMode,
             )
             val delegate = when {
                 isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $args)"
@@ -383,6 +390,7 @@ class KotlinEmitter(
         value: ValueSpecIr?,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignModeIr? = null,
     ): String {
         val parts = mutableListOf("\"${escapeKotlinString(pic)}\"")
         when (usage) {
@@ -405,6 +413,14 @@ class KotlinEmitter(
         if (justifiedRight) {
             parts.add("justifiedRight = true")
         }
+        if (signMode != null
+            && signMode != SignModeIr.TRAILING
+            && usage == UsageIr.DISPLAY
+            && pic.trim().uppercase().startsWith("S")
+        ) {
+            useImport("kobalt26.runtime.data.SignMode")
+            parts.add("signMode = SignMode.${signMode.name}")
+        }
         return parts.joinToString(", ")
     }
 
@@ -414,6 +430,30 @@ class KotlinEmitter(
         is ValueSpecIr.NumberLiteral -> stmtEmitter.renderNumberLiteral(value.text)
         is ValueSpecIr.Figurative -> stmtEmitter.renderFigurative(value.name)
         is ValueSpecIr.ConditionValues -> error("Unexpected nested ConditionValues")
+    }
+
+    private fun renderAlphabetEncoding(entries: List<AlphabetEntryIr>): String {
+        val args = entries.joinToString(", ") { entry ->
+            when (entry) {
+                is AlphabetEntryIr.Single -> renderAlphabetAtom(entry.atom)
+                is AlphabetEntryIr.Range -> {
+                    useImport("kobalt26.runtime.encoding.alphabetThru")
+                    "alphabetThru(${renderAlphabetAtom(entry.from)}, " +
+                        "${renderAlphabetAtom(entry.to)})"
+                }
+                is AlphabetEntryIr.Also -> {
+                    useImport("kobalt26.runtime.encoding.also")
+                    "also(${entry.atoms.joinToString(", ", transform = ::renderAlphabetAtom)})"
+                }
+            }
+        }
+        return "encoding.withAlphabet($args)"
+    }
+
+    private fun renderAlphabetAtom(atom: AlphabetAtomIr): String = when (atom) {
+        is AlphabetAtomIr.Literal -> "\"${escapeKotlinString(atom.text)}\""
+        is AlphabetAtomIr.Ordinal -> atom.value.toString()
+        is AlphabetAtomIr.Figurative -> stmtEmitter.renderFigurative(atom.name)
     }
 
     private fun line(text: String = "") {

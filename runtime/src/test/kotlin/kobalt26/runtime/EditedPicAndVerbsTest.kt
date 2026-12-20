@@ -4,10 +4,15 @@ package kobalt26.runtime
 
 import kobalt26.runtime.data.COMP_3
 import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.HIGH_VALUES
+import kobalt26.runtime.data.LOW_VALUES
 import kobalt26.runtime.data.SPACES
+import kobalt26.runtime.data.SignMode
 import kobalt26.runtime.data.ZEROS
 import kobalt26.runtime.data.allOf
 import kobalt26.runtime.encoding.CobolEncoding
+import kobalt26.runtime.encoding.also
+import kobalt26.runtime.ops.StringPart
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -339,5 +344,79 @@ class EditedPicAndVerbsTest {
             "\$123.45|  ABCDE|ABC|D E|  0      |  +12.00|*.**|***." + "****\n",
             out.toString(),
         )
+    }
+
+    @Test
+    fun signModesCheckProtectInsertAndSignStrippedCompare() {
+        val out = StringBuilder()
+
+        class SignAndCompareProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val LS by pic("S9(4)", value = 1001, signMode = SignMode.LEADING_SEPARATE)
+            val LS_RAW by redefines(LS, "X(5)")
+            val TS by pic("S9(4)", value = -234, signMode = SignMode.TRAILING_SEPARATE)
+            val TS_RAW by redefines(TS, "X(5)")
+            val LD by pic("S9(4)", value = -9127, signMode = SignMode.LEADING)
+            val LD_RAW by redefines(LD, "X(4)")
+            val STR_OUT by pic("X(6)", value = SPACES)
+            val CHK_B by pic("-*B*99")
+            val SNUM by pic("S9(6)", value = -123456)
+            val ANUM by pic("X(6)", value = "123456")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                move(-42, to = CHK_B)
+                string(StringPart(LS, delimitedBy = "0"), into = STR_OUT)
+                val eq = if (SNUM.isEqualTo(ANUM) && ANUM.isEqualTo(SNUM)) "EQ" else "NE"
+                display(
+                    LS_RAW, "|", TS_RAW, "|", LD_RAW, "|", LD.decimal(), "|",
+                    STR_OUT.stringValue().trim(), "|", CHK_B, "|", eq,
+                )
+                stopRun()
+            }
+        }
+
+        SignAndCompareProg().run()
+        assertEquals("+1001|0234-|R127|-9127|+1|-***42|EQ\n", out.toString())
+    }
+
+    @Test
+    fun programCollatingSequenceAlphabet() {
+        val out = StringBuilder()
+
+        class CollatingProg : CobolProgram(
+            CobolEncoding.ASCII_IBM.withAlphabet(
+                "F", "U", also("N", HIGH_VALUES, LOW_VALUES), "Y",
+            ),
+            out,
+        ) {
+            val F_FIELD by pic("X", value = "F")
+            val U_FIELD by pic("X", value = "U")
+            val N_FIELD by pic("X", value = "N")
+            val NEW_LOW by pic("X", value = LOW_VALUES)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                val results = listOf(
+                    F_FIELD < U_FIELD,
+                    U_FIELD < N_FIELD,
+                    !N_FIELD.isEqualTo(HIGH_VALUES),
+                    F_FIELD.isEqualTo(LOW_VALUES),
+                    HIGH_VALUES > NEW_LOW,
+                    NEW_LOW < HIGH_VALUES,
+                    !HIGH_VALUES.isEqualTo(NEW_LOW),
+                ).joinToString("") { if (it) "T" else "F" }
+                display(results)
+                stopRun()
+            }
+        }
+
+        CollatingProg().run()
+        assertEquals("TTTTTTT\n", out.toString())
     }
 }

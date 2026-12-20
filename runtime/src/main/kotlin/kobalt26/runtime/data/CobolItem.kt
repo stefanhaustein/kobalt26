@@ -134,6 +134,9 @@ abstract class CobolItem : Comparable<CobolItem> {
     override operator fun compareTo(other: CobolItem): Int {
         ensureBound()
         other.ensureBound()
+        if (other is CobolField && other.pic.category == PicCategory.NUMERIC) {
+            return -other.compareToNonNumeric(buffer, absoluteOffset, byteLength)
+        }
         return encoding.compareBytes(
             buffer, absoluteOffset, byteLength,
             other.buffer, other.absoluteOffset, other.byteLength,
@@ -168,8 +171,8 @@ abstract class CobolItem : Comparable<CobolItem> {
         FigurativeConstant.SPACES -> encoding.spaceByte
         FigurativeConstant.ZEROS -> encoding.zeroByte
         FigurativeConstant.QUOTES -> encoding.quoteByte
-        FigurativeConstant.LOW_VALUES -> 0x00.toByte()
-        FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
+        FigurativeConstant.LOW_VALUES -> encoding.lowValueByte
+        FigurativeConstant.HIGH_VALUES -> encoding.highValueByte
     }
 
     open fun isEqualTo(other: CobolItem): Boolean = compareTo(other) == 0

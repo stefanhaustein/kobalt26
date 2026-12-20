@@ -12,6 +12,7 @@ import kobalt26.runtime.data.CobolVaryingTarget
 import kobalt26.runtime.data.FigurativeConstant
 import kobalt26.runtime.data.PicCategory
 import kobalt26.runtime.data.PicSpec
+import kobalt26.runtime.data.SignMode
 import kobalt26.runtime.data.Usage
 import kobalt26.runtime.data.toCobolDecimal
 import kobalt26.runtime.data.toConditionMatcher
@@ -81,8 +82,9 @@ abstract class CobolProgram(
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val field = CobolField(spec, value)
         topLevelRecords.add(TopLevelRecord(field))
         return CobolGroup.ItemDelegateProvider(field)
@@ -114,8 +116,9 @@ abstract class CobolProgram(
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val field = CobolField(spec, value)
         topLevelRecords.add(TopLevelRecord(field, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(field)
@@ -138,9 +141,10 @@ abstract class CobolProgram(
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         topLevelRecords.add(TopLevelRecord(table))
         return CobolGroup.ItemDelegateProvider(table)
@@ -165,9 +169,10 @@ abstract class CobolProgram(
         value: Any? = null,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(table)
@@ -203,8 +208,10 @@ abstract class CobolProgram(
         usage: Usage = Usage.DISPLAY,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero, justifiedRight))
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
+        val field = CobolField(spec)
         linkageRecords.add(field)
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -233,9 +240,10 @@ abstract class CobolProgram(
         usage: Usage = Usage.DISPLAY,
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
         val table = CobolTable(List(times) { CobolField(spec) })
         linkageRecords.add(table)
         return CobolGroup.ItemDelegateProvider(table)
@@ -792,18 +800,7 @@ abstract class CobolProgram(
 
     protected fun move(source: FigurativeConstant, to: CobolItem) {
         to.ensureBound()
-        if (to is CobolField) {
-            to.assignFigurative(source)
-        } else {
-            val fill = when (source) {
-                FigurativeConstant.SPACES -> encoding.spaceByte
-                FigurativeConstant.ZEROS -> encoding.zeroByte
-                FigurativeConstant.QUOTES -> encoding.quoteByte
-                FigurativeConstant.LOW_VALUES -> 0x00.toByte()
-                FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
-            }
-            to.fillByte(fill)
-        }
+        to.assignFigurative(source)
     }
 
     protected fun move(source: AllLiteral, to: CobolItem) {

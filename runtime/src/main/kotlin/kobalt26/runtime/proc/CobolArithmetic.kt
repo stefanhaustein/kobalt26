@@ -7,6 +7,26 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 internal object CobolArithmetic {
+    private const val DIVIDE_EXTRA_SCALE = 6
+
+    private fun errorTrap(
+        onSizeError: (() -> Unit)?,
+        notOnSizeError: (() -> Unit)?,
+        onTrap: () -> Unit,
+    ): (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) onTrap else null
+
+    private fun handleZeroDivisor(
+        divisor: BigDecimal,
+        onSizeError: (() -> Unit)?,
+        notOnSizeError: (() -> Unit)?,
+    ): Boolean {
+        if (divisor.compareTo(BigDecimal.ZERO) != 0) return false
+        if (onSizeError != null || notOnSizeError != null) {
+            onSizeError?.invoke()
+            return true
+        }
+        throw ArithmeticException("COBOL division by zero")
+    }
 
     fun figurativeToDecimal(value: FigurativeConstant): BigDecimal {
         require(value == FigurativeConstant.ZEROS) {
@@ -29,11 +49,7 @@ internal object CobolArithmetic {
         onSizeError: (() -> Unit)?,
         notOnSizeError: (() -> Unit)?,
     ) {
-        val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
-            { onSizeError?.invoke() }
-        } else {
-            null
-        }
+        val trapError = errorTrap(onSizeError, notOnSizeError) { onSizeError?.invoke() }
         val hadError = target.assignDecimal(value, rounded, trapError)
         if (!hadError) {
             notOnSizeError?.invoke()
@@ -49,11 +65,7 @@ internal object CobolArithmetic {
         // Compute all values before mutating any target (preserves COBOL simultaneous reads)
         val computed = targets.map { it to valueForTarget(it.field) }
         var anyError = false
-        val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
-            { anyError = true }
-        } else {
-            null
-        }
+        val trapError = errorTrap(onSizeError, notOnSizeError) { anyError = true }
         for ((t, v) in computed) {
             if (t.field.assignDecimal(v, t.rounded, trapError)) {
                 anyError = true
@@ -134,18 +146,13 @@ internal object CobolArithmetic {
         onSizeError: (() -> Unit)?,
         notOnSizeError: (() -> Unit)?,
     ) {
-        if (divisor.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
+        if (handleZeroDivisor(divisor, onSizeError, notOnSizeError)) return
         assignMany(
             targets,
             { field ->
                 val dividend = fixedDividend ?: field.decimal()
-                dividend.divide(divisor, field.pic.fractionalDigits + 6, RoundingMode.DOWN)
+                val scale = field.pic.fractionalDigits + DIVIDE_EXTRA_SCALE
+                dividend.divide(divisor, scale, RoundingMode.DOWN)
             },
             onSizeError,
             notOnSizeError,
@@ -161,23 +168,14 @@ internal object CobolArithmetic {
         onSizeError: (() -> Unit)?,
         notOnSizeError: (() -> Unit)?,
     ) {
-        if (divisor.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
-        val rawQuotient =
-            dividend.divide(divisor, giving.pic.fractionalDigits + 6, RoundingMode.DOWN)
+        if (handleZeroDivisor(divisor, onSizeError, notOnSizeError)) return
+        val scale = giving.pic.fractionalDigits + DIVIDE_EXTRA_SCALE
+        val rawQuotient = dividend.divide(divisor, scale, RoundingMode.DOWN)
         var hadError = false
-        val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
-            { hadError = true }
-        } else {
-            null
+        val trapError = errorTrap(onSizeError, notOnSizeError) { hadError = true }
+        if (giving.assignDecimal(rawQuotient, rounded, trapError)) {
+            hadError = true
         }
-        val qErr = giving.assignDecimal(rawQuotient, rounded, trapError)
-        if (qErr) hadError = true
         if (!hadError && remainder != null) {
             val remTarget = remainder()
             val truncatedQuotient =

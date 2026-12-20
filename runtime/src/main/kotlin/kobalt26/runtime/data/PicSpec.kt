@@ -59,6 +59,11 @@ data class EditToken(
         }
 }
 
+internal data class ScaledNumeric(
+    val unscaled: BigInteger,
+    val negative: Boolean,
+)
+
 data class PicSpec(
     val raw: String,
     val category: PicCategory,
@@ -129,18 +134,17 @@ data class PicSpec(
         }
     }
 
-    fun formatEdited(
+    internal fun scaleNumeric(
         value: BigDecimal,
         rounded: Boolean,
         onSizeError: (() -> Unit)?,
-    ): String? {
-        require(category == PicCategory.NUMERIC_EDITED) { "PIC '$raw' is not numeric-edited" }
+    ): ScaledNumeric? {
         val mode = if (rounded) RoundingMode.HALF_UP else RoundingMode.DOWN
         var scaled = value.setScale(decimalScale, mode)
         if (!signed) {
             scaled = scaled.abs()
         }
-        val negative = signed && scaled.signum() < 0
+        var negative = signed && scaled.signum() < 0
         var unscaled = scaled.unscaledValue().abs()
         val limit = BigInteger.TEN.pow(totalDigits)
 
@@ -150,7 +154,20 @@ data class PicSpec(
                 return null
             }
             unscaled = unscaled.mod(limit)
+            if (unscaled == BigInteger.ZERO) {
+                negative = false
+            }
         }
+        return ScaledNumeric(unscaled, negative)
+    }
+
+    fun formatEdited(
+        value: BigDecimal,
+        rounded: Boolean,
+        onSizeError: (() -> Unit)?,
+    ): String? {
+        require(category == PicCategory.NUMERIC_EDITED) { "PIC '$raw' is not numeric-edited" }
+        val (unscaled, negative) = scaleNumeric(value, rounded, onSizeError) ?: return null
 
         val isZero = unscaled == BigInteger.ZERO
         val hasFixedDigit9 = editTokens.any { it.kind == EditTokenKind.DIGIT_9 }
@@ -158,7 +175,7 @@ data class PicSpec(
         if (isZero && (blankWhenZero || (!hasFixedDigit9 && !hasCheckProtect))) {
             return " ".repeat(byteLength)
         }
-        if (isZero && !hasFixedDigit9 && hasCheckProtect) {
+        if (isZero && !hasFixedDigit9) {
             return buildString(byteLength) {
                 for (tok in editTokens) {
                     when (tok.kind) {

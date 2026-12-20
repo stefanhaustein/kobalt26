@@ -131,25 +131,7 @@ class CobolField(
             return false
         }
 
-        val roundingMode = if (rounded) RoundingMode.HALF_UP else RoundingMode.DOWN
-        var scaled = value.setScale(pic.decimalScale, roundingMode)
-        if (!pic.signed) {
-            scaled = scaled.abs()
-        }
-        var negative = pic.signed && scaled.signum() < 0
-        var unscaled = scaled.unscaledValue().abs()
-        val limit = BigInteger.TEN.pow(pic.totalDigits)
-
-        if (unscaled >= limit) {
-            if (onSizeError != null) {
-                onSizeError()
-                return true
-            }
-            unscaled = unscaled.mod(limit)
-            if (unscaled == BigInteger.ZERO) {
-                negative = false
-            }
-        }
+        val (unscaled, negative) = pic.scaleNumeric(value, rounded, onSizeError) ?: return true
 
         when (pic.usage) {
             Usage.DISPLAY -> writeDisplayNumeric(unscaled, negative)
@@ -269,10 +251,10 @@ class CobolField(
     operator fun times(other: Number): BigDecimal = decimal().multiply(other.toCobolDecimal())
 
     operator fun div(other: CobolField): BigDecimal =
-        decimal().divide(other.decimal(), 18, RoundingMode.HALF_UP)
+        decimal().divide(other.decimal(), INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP)
 
     operator fun div(other: Number): BigDecimal =
-        decimal().divide(other.toCobolDecimal(), 18, RoundingMode.HALF_UP)
+        decimal().divide(other.toCobolDecimal(), INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP)
 
     private fun writeDisplayNumeric(unscaled: BigInteger, negative: Boolean) {
         val digits = unscaled.toString().padStart(pic.totalDigits, '0')
@@ -443,6 +425,8 @@ class CobolField(
         return BigDecimal.valueOf(raw, pic.decimalScale)
     }
 }
+
+internal const val INTERMEDIATE_DIVIDE_SCALE = 18
 
 internal fun Number.toCobolDecimal(): BigDecimal = when (this) {
     is BigDecimal -> this

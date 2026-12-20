@@ -10,6 +10,7 @@ import kobalt26.runtime.data.CobolTable
 import kobalt26.runtime.data.CobolTableCondition
 import kobalt26.runtime.data.CobolVaryingTarget
 import kobalt26.runtime.data.FigurativeConstant
+import kobalt26.runtime.data.INTERMEDIATE_DIVIDE_SCALE
 import kobalt26.runtime.data.PicCategory
 import kobalt26.runtime.data.PicSpec
 import kobalt26.runtime.data.SignMode
@@ -513,12 +514,8 @@ abstract class CobolProgram(
         testAfter: Boolean = false,
         until: () -> Boolean,
     ) {
-        val start = resolveParagraph(target).index
-        val end = resolveThruIndex(thru)
         val clause = VaryingClause({ variable }, { from }, { by }, until)
-        executePerformVarying(listOf(clause), testAfter) {
-            executeRange(startIndex = start, thruIndex = end)
-        }
+        performVarying(target, thru, listOf(clause), testAfter)
     }
 
     protected fun performVarying(
@@ -530,12 +527,7 @@ abstract class CobolProgram(
         testAfter: Boolean = false,
         until: () -> Boolean,
     ) {
-        val start = resolveParagraph(target).index
-        val end = resolveThruIndex(thru)
-        val clause = VaryingClause(variable, from, by, until)
-        executePerformVarying(listOf(clause), testAfter) {
-            executeRange(startIndex = start, thruIndex = end)
-        }
+        performVarying(target, thru, listOf(VaryingClause(variable, from, by, until)), testAfter)
     }
 
     protected fun performVarying(
@@ -1069,7 +1061,9 @@ abstract class CobolProgram(
         this.toCobolDecimal().multiply(other.decimal())
 
     protected operator fun Number.div(other: CobolField): BigDecimal =
-        this.toCobolDecimal().divide(other.decimal(), 18, RoundingMode.HALF_UP)
+        this.toCobolDecimal().divide(
+            other.decimal(), INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP,
+        )
 
     protected operator fun CobolField.unaryMinus(): BigDecimal = this.decimal().negate()
     protected operator fun CobolField.unaryPlus(): BigDecimal = this.decimal()

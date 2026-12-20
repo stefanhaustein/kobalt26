@@ -1,4 +1,4 @@
-@file:Suppress("PropertyName")
+@file:Suppress("PropertyName", "FunctionName")
 
 package kobalt26.runtime
 
@@ -77,13 +77,23 @@ class TxSummaryProgram(
     val WS_BATCH_LABEL by pic("X(6)", value = SPACES)
     val WS_LAST_PREFIX by pic("X(10)", value = SPACES)
 
-    val _0000_MAIN by paragraph {
-        perform(_1000_LOAD_DATA)
-        perform(_2000_PROCESS_ALL)
-        goTo(_3000_SUMMARY)
+    override fun registerProcedure() {
+        paragraph(::_0000_MAIN)
+        paragraph(::_1000_LOAD_DATA)
+        paragraph(::_2000_PROCESS_ALL)
+        paragraph(::_2100_PROCESS_TX)
+        paragraph(::_2100_PROCESS_TX_EXIT)
+        paragraph(::_3000_SUMMARY)
+        paragraph(::_3100_SUMMARY_FOOTER)
     }
 
-    val _1000_LOAD_DATA by paragraph {
+    fun _0000_MAIN() {
+        perform(::_1000_LOAD_DATA)
+        perform(::_2000_PROCESS_ALL)
+        goTo(::_3000_SUMMARY)
+    }
+
+    fun _1000_LOAD_DATA() {
         move("HBCH00120261220  ", to = TX_TABLE.TX_ENTRY[1])
         move("D20261201C0012550", to = TX_TABLE.TX_ENTRY[2])
         move("D20260702D0004025", to = TX_TABLE.TX_ENTRY[3])
@@ -92,10 +102,10 @@ class TxSummaryProgram(
         move("D20261204Z0001000", to = TX_TABLE.TX_ENTRY[6])
     }
 
-    val _2000_PROCESS_ALL by paragraph {
+    fun _2000_PROCESS_ALL() {
         performVarying(
-            _2100_PROCESS_TX,
-            thru = _2100_PROCESS_TX_EXIT,
+            ::_2100_PROCESS_TX,
+            thru = ::_2100_PROCESS_TX_EXIT,
             variable = WS_COUNTERS.WS_IDX,
             from = 1,
             by = 1,
@@ -103,15 +113,15 @@ class TxSummaryProgram(
         )
     }
 
-    val _2100_PROCESS_TX by paragraph {
+    fun _2100_PROCESS_TX() {
         move(TX_TABLE.TX_ENTRY[WS_COUNTERS.WS_IDX], to = TX_RECORD)
         if (TX_RECORD.REC_HEADER) {
             move(TX_RECORD.HEADER_DATA.BATCH_ID, to = WS_BATCH_LABEL)
-            goTo(_2100_PROCESS_TX_EXIT)
+            goTo(::_2100_PROCESS_TX_EXIT)
         }
         if (!TX_RECORD.REC_DETAIL) {
             add(1, to = WS_COUNTERS.WS_SKIP_COUNT)
-            goTo(_2100_PROCESS_TX_EXIT)
+            goTo(::_2100_PROCESS_TX_EXIT)
         }
         if (TX_RECORD.DETAIL_DATA.TX_DATE_PARTS.Q4_MONTH) {
             add(1, to = WS_COUNTERS.WS_Q4_COUNT)
@@ -142,11 +152,11 @@ class TxSummaryProgram(
         }
     }
 
-    val _2100_PROCESS_TX_EXIT by paragraph {
+    fun _2100_PROCESS_TX_EXIT() {
         exit()
     }
 
-    val _3000_SUMMARY by paragraph {
+    fun _3000_SUMMARY() {
         display("BATCH=", WS_BATCH_LABEL)
         display(
             "OK=", WS_COUNTERS.WS_OK_COUNT,
@@ -158,7 +168,7 @@ class TxSummaryProgram(
         display("CAP=", WS_TOTALS.WS_SMALL_CAP, " OVF=", WS_TOTALS.WS_OVERFLOW)
     }
 
-    val _3100_SUMMARY_FOOTER by paragraph {
+    fun _3100_SUMMARY_FOOTER() {
         display("LAST=", WS_LAST_PREFIX)
         stopRun()
     }

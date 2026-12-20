@@ -24,8 +24,10 @@ idiomatic style in migrated code.
 - **Control flow and statements**: Native Kotlin if/else statements with lowercase DSL functions
   and named arguments (such as move, add, subtract, perform, and goTo), avoiding deferred-execution
   infix chains.
-- **Paragraph references**: Typed paragraph properties via delegates instead of raw strings, so
-  references are checked by the Kotlin compiler and tracked by IDE navigation and rename tools.
+- **Paragraph references**: Paragraphs are ordinary Kotlin functions registered in execution order
+  via `registerProcedure()`, and referenced as typed method references (`::PROCESS_TX`). This
+  avoids constructor delegate bloat on large programs, keeps references compiler-checked, and lets
+  paragraphs become normal function calls during later refactoring.
 
 ```cobol
        PROCESS-TX.
@@ -45,8 +47,8 @@ idiomatic style in migrated code.
 ```
 
 ```kotlin
-val PROCESS_TX by paragraph {
-    if (!TX_VALID) goTo(PROCESS_TX_EXIT)
+fun PROCESS_TX() {
+    if (!TX_VALID) goTo(::PROCESS_TX_EXIT)
     if (TX_CREDIT) {
         add(TX_AMOUNT, to = WS_BALANCE, rounded = true, onSizeError = {
             move("Y", to = WS_OVERFLOW)
@@ -55,7 +57,7 @@ val PROCESS_TX by paragraph {
         subtract(TX_AMOUNT, from = WS_BALANCE)
     }
     move(TX_DATE, to = WS_LAST_DATE)
-    perform(LOG_ENTRY, thru = LOG_ENTRY_EXIT)
+    perform(::LOG_ENTRY, thru = ::LOG_ENTRY_EXIT)
 }
 ```
 
@@ -86,16 +88,16 @@ a property name at runtime, and migrated identifiers remain easy to spot during 
 ### Data Division and Copybooks
 
 - **Records and copybooks**: 01-level records, nested sub-groups, and shared copybooks are modeled
-  as `CobolGroup` subclasses with property delegates (Kotlin does not support structural types for
-  inline nested lambdas). Each 01-level group is backed by a contiguous byte array, with fields
-  claiming offsets in declaration order and accessed via qualified paths.
-- **Field declarations**: Elementary fields use `pic("...")` with optional clauses such as usage
-  and value, covering alphanumeric, numeric, binary/packed, and (planned) edited pictures with one
-  API.
-- **Program scope**: 01-level items and paragraphs are declared directly on the `CobolProgram`
-  subclass. If a 01-level item collides with a paragraph name, `paragraph(name = ...)` allows a
-  disambiguated Kotlin property name; COBOL sections use nested section classes for scoped
-  paragraph names.
+  as CobolGroup subclasses with property delegates (Kotlin does not support structural types for
+  inline nested lambdas; deeply nested groups are hoisted to top-level classes to keep class file
+  names short). Each 01-level group is backed by a contiguous byte array, with fields claiming
+  offsets in declaration order and accessed via qualified paths.
+- **Field declarations**: Elementary fields use `pic("...")` with optional clauses such as usage,
+  value, and blankWhenZero, covering alphanumeric, numeric, binary/packed, and edited pictures with
+  one API.
+- **Program scope**: 01-level items and paragraph methods live directly on the CobolProgram
+  subclass. `paragraph(::fn, name = ...)` provides a name escape hatch if needed, and COBOL
+  sections can use nested section classes for scoped paragraph names.
 
 ```cobol
        01  TX-RECORD.
@@ -126,9 +128,13 @@ class TxRecord : CobolGroup() {
 
 class TxSummary : CobolProgram() {
     val TX_RECORD by group(::TxRecord)
-    val WS_TOTAL by pic("S9(7)V99", usage = COMP_3, value = "0")
+    val WS_TOTAL by pic("S9(7)V99", usage = COMP_3, value = 0)
 
-    val PROCESS_TX by paragraph {
+    override fun registerProcedure() {
+        paragraph(::PROCESS_TX)
+    }
+
+    fun PROCESS_TX() {
         add(TX_RECORD.DETAIL_DATA.TX_AMOUNT, to = WS_TOTAL)
     }
 }
@@ -136,13 +142,13 @@ class TxSummary : CobolProgram() {
 
 ### Encoding and Collating
 
-- **Standard Java charsets**: Character encoding, `SPACE` and `'0'` byte values, and native unsigned
-  byte collating order delegate to `java.nio.charset.Charset` (such as `IBM037`, `IBM1047`, or
-  `ISO_8859_1`), configured per program instance.
-- **Zoned-decimal sign overpunch**: A small encoding config pairs the `Charset` with a
-  `ZonedSignConvention` (EBCDIC zoned nibbles vs ASCII IBM-style overpunch matching `cobc -std=ibm`,
-  derived from the charset by default) and an optional collating override for
-  `PROGRAM COLLATING SEQUENCE`.
+- **Standard Java charsets**: Character encoding, space and zero byte values, and native unsigned
+  byte collating order delegate to `java.nio.charset.Charset` (such as IBM037, IBM1047, or
+  ISO_8859_1), configured per program instance.
+- **Zoned-decimal sign overpunch**: A small encoding config pairs the Charset with a
+  ZonedSignConvention (EBCDIC zoned nibbles vs ASCII IBM-style overpunch matching `cobc -std=ibm`,
+  derived from the charset by default) and an optional collating override for PROGRAM COLLATING
+  SEQUENCE.
 - **Encoding-independent fields**: COMP-3 packed decimals and big-endian COMP binary integers use
   the same byte layout regardless of character encoding.
 
@@ -153,30 +159,38 @@ verified against `cobc -std=ibm`.
 
 ### Implemented in the prototype
 
-- **Data division (`runtime`)**: `CobolGroup` backed by a contiguous byte array, `pic("...")`
-  covering X, A, 9, S9, V, COMP-3, and COMP, REDEFINES, level-88 conditions (`cond88` supporting
-  SET ... TO TRUE and value ranges), fixed-size 1-based OCCURS, and `CobolEncoding` for both EBCDIC
-  and ASCII.
-- **Control flow (`runtime`)**: Ordered paragraphs with implicit fall-through, PERFORM,
-  PERFORM ... THRU, PERFORM ... UNTIL/VARYING, GO TO (including jumping to an EXIT paragraph inside
-  a PERFORM ... THRU), nested section classes, and STOP RUN.
-- **Operations (`runtime`)**: MOVE (elementary and group, with COBOL padding and truncation), ADD,
-  SUBTRACT, COMPUTE with ROUNDED and ON SIZE ERROR, encoding-aware comparisons, IF/ELSE, EVALUATE
-  (via Kotlin `when`), and DISPLAY.
-- **Transpiler (`transpiler`)**: Minimal COBOL-to-Kotlin source generator using
-  [parsek](https://github.com/kobjects/parsek) behind an internal IR with qualified field
-  resolution, covering the prototype subset above.
-- **Verification (`runtime` and `e2e`)**: Unit tests in `runtime` covering EBCDIC/ASCII byte
-  layouts, collating order, and a direct hand-translated `tx_summary` test; differential tests in
-  `e2e` transpiling `tx_summary.cob`, compiling the generated Kotlin, and comparing its output
-  against `cobc -std=ibm`.
+- **Data division** (runtime): CobolGroup backed by a contiguous byte array, `pic("...")` covering
+  X, A, 9, S9, V, P, COMP-3, COMP, numeric-edited and alphanumeric-edited masks, BLANK WHEN ZERO,
+  REDEFINES, level-88 conditions (cond88 supporting SET ... TO TRUE and value ranges), fixed-size
+  1-based multi-dimensional OCCURS with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE
+  SECTION, and CobolEncoding for both EBCDIC and ASCII.
+- **Control flow** (runtime): Ordered paragraph methods registered via `registerProcedure()`
+  (chunked automatically for large programs) with implicit fall-through, PERFORM, PERFORM ... THRU,
+  PERFORM ... TIMES/UNTIL/VARYING (including inline PERFORM), GO TO, CALL ... USING (by reference,
+  with persistent WORKING-STORAGE), GOBACK, and STOP RUN.
+- **Operations** (runtime): MOVE (elementary and group), INITIALIZE, ADD, SUBTRACT, MULTIPLY,
+  DIVIDE (GIVING, REMAINDER, multi-operand/multi-target, ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR),
+  COMPUTE, reference modification (slice), STRING, UNSTRING, INSPECT (TALLYING/REPLACING/
+  CONVERTING), SEARCH, encoding-aware comparisons, IF/ELSE, EVALUATE (via Kotlin when), and
+  DISPLAY.
+- **Sequential file I/O** (runtime): CobolFileSystem (LocalCobolFileSystem and
+  InMemoryCobolFileSystem), SEQUENTIAL (fixed-length records) and LINE SEQUENTIAL files, multiple
+  01-level FD records, FILE STATUS, OPEN (INPUT/OUTPUT/EXTEND), READ, WRITE, and CLOSE.
+- **Transpiler** (transpiler): COBOL-to-Kotlin source generator using
+  [parsek](https://github.com/kobjects/parsek) behind an internal IR with qualified field and
+  subscript resolution, fixed-format column-7 continuation handling, and copybook generation.
+- **Verification** (runtime and e2e): Unit tests in runtime covering EBCDIC/ASCII layouts,
+  collating order, file I/O, edited pictures, and string/table ops; 7 differential tests in e2e
+  transpiling COBOL fixtures and comparing against `cobc -std=ibm`; plus an opt-in NIST CCVS85
+  corpus runner that downloads `newcob.val` into `e2e/build/nist` without checking third-party
+  COBOL into the repository.
 
 ### Out of scope for the prototype
 
-- File I/O (SELECT/FD, QSAM/VSAM, OPEN/READ/WRITE)
+- Indexed/relative file I/O (VSAM KSDS/RRDS, REWRITE/DELETE/START)
 - Host subsystems (EXEC SQL, EXEC CICS, EXEC DLI, JCL)
-- Complex verbs and clauses (SORT/MERGE, INSPECT, STRING/UNSTRING, SEARCH, CORRESPONDING, OCCURS
-  DEPENDING ON, reference modification, intrinsic functions)
+- Additional verbs and clauses (SORT/MERGE, SEARCH ALL, CORRESPONDING, OCCURS DEPENDING ON,
+  level-66 RENAMES, intrinsic functions, ACCEPT)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
 
 ## Running Tests
@@ -185,8 +199,15 @@ verified against `cobc -std=ibm`.
 ./gradlew check
 ```
 
-The `e2e` differential test requires GnuCOBOL (`cobc`) on `PATH`. To run tests without `cobc`:
+The e2e differential tests require GnuCOBOL (cobc) on PATH. To run tests without cobc:
 
 ```bash
 ./gradlew :runtime:test :transpiler:test
+```
+
+To run the opt-in NIST COBOL-85 corpus diagnostics (downloads `newcob.val.tar.gz` into
+`e2e/build/nist`):
+
+```bash
+./gradlew :e2e:runNistCorpus
 ```

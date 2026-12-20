@@ -24,6 +24,7 @@ import kobalt26.runtime.ops.UnstringDelimiter
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.properties.ReadOnlyProperty
+import kotlin.reflect.KFunction0
 import kotlin.reflect.KProperty
 
 class Paragraph internal constructor(
@@ -57,8 +58,10 @@ abstract class CobolProgram(
     private val files = mutableListOf<CobolFile<*>>()
     private val recordToFile = mutableMapOf<CobolItem, CobolFile<*>>()
     private val paragraphs = mutableListOf<Paragraph>()
+    private val paragraphsByRef = mutableMapOf<KFunction0<Unit>, Paragraph>()
     private val calledPrograms = mutableMapOf<Any, CobolProgram>()
     private var initialized = false
+    private var procedureRegistered = false
 
     private data class TopLevelRecord(
         val item: CobolItem,
@@ -250,12 +253,30 @@ abstract class CobolProgram(
         }
     }
 
-    // --- Procedure division delegates ---
+    // --- Procedure division registration ---
+
+    protected open fun registerProcedure() {}
+
+    protected fun paragraph(fn: KFunction0<Unit>, name: String? = null): Paragraph {
+        val para = Paragraph(
+            index = paragraphs.size,
+            name = name ?: fn.name,
+            body = { fn.invoke() },
+        )
+        paragraphs.add(para)
+        paragraphsByRef[fn] = para
+        return para
+    }
 
     protected fun paragraph(
         name: String? = null,
         body: () -> Unit,
     ): ParagraphDelegateProvider = ParagraphDelegateProvider(name, body)
+
+    private fun resolveParagraph(fn: KFunction0<Unit>): Paragraph =
+        paragraphsByRef[fn] ?: throw IllegalStateException(
+            "Paragraph '${fn.name}' is not registered in registerProcedure()"
+        )
 
     inner class ParagraphDelegateProvider(
         private val explicitName: String?,
@@ -305,6 +326,10 @@ abstract class CobolProgram(
             if (rec.redefinesTarget == null) {
                 rec.item.applyInitialValues()
             }
+        }
+        if (!procedureRegistered) {
+            procedureRegistered = true
+            registerProcedure()
         }
         initialized = true
     }
@@ -396,6 +421,10 @@ abstract class CobolProgram(
         executeRange(startIndex = target.index, thruIndex = thru.index)
     }
 
+    protected fun perform(target: KFunction0<Unit>, thru: KFunction0<Unit> = target) {
+        perform(resolveParagraph(target), resolveParagraph(thru))
+    }
+
     protected fun performTimes(target: Paragraph, thru: Paragraph = target, times: Int) {
         repeat(times) {
             executeRange(startIndex = target.index, thruIndex = thru.index)
@@ -404,6 +433,22 @@ abstract class CobolProgram(
 
     protected fun performTimes(target: Paragraph, thru: Paragraph = target, times: CobolField) {
         performTimes(target, thru, times.intValue())
+    }
+
+    protected fun performTimes(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        times: Int,
+    ) {
+        performTimes(resolveParagraph(target), resolveParagraph(thru), times)
+    }
+
+    protected fun performTimes(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        times: CobolField,
+    ) {
+        performTimes(resolveParagraph(target), resolveParagraph(thru), times.intValue())
     }
 
     protected fun performUntil(
@@ -421,6 +466,15 @@ abstract class CobolProgram(
                 executeRange(startIndex = target.index, thruIndex = thru.index)
             }
         }
+    }
+
+    protected fun performUntil(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+    ) {
+        performUntil(resolveParagraph(target), resolveParagraph(thru), testAfter, until)
     }
 
     protected fun performUntil(
@@ -460,6 +514,18 @@ abstract class CobolProgram(
                 add(by, to = variable)
             }
         }
+    }
+
+    protected fun performVarying(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        variable: CobolField,
+        from: Int,
+        by: Int,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+    ) {
+        performVarying(resolveParagraph(target), resolveParagraph(thru), variable, from, by, testAfter, until)
     }
 
     protected fun performVarying(
@@ -486,6 +552,10 @@ abstract class CobolProgram(
 
     protected fun goTo(target: Paragraph): Nothing {
         throw GoToSignal(target)
+    }
+
+    protected fun goTo(target: KFunction0<Unit>): Nothing {
+        throw GoToSignal(resolveParagraph(target))
     }
 
     protected fun exit() {

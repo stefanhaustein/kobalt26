@@ -262,7 +262,7 @@ data class PicSpec(
     }
 
     companion object {
-        private val EDIT_SYMBOLS = setOf('Z', '*', ',', '.', '/', 'B', '$', '+', '-')
+        private val EDIT_SYMBOLS = setOf('Z', '*', ',', '.', '/', 'B', '0', '$', '+', '-')
 
         fun parse(
             raw: String,

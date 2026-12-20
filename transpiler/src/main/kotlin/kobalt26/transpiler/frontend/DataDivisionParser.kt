@@ -158,6 +158,7 @@ internal class DataDivisionParser(
         var explicitUsage = false
         var value: ValueSpecIr? = null
         var blankWhenZero = false
+        var justifiedRight = false
         var redefines: String? = null
         var occurs: Int? = null
         val indexedBy = mutableListOf<String>()
@@ -194,6 +195,7 @@ internal class DataDivisionParser(
                 }
                 scanner.tryConsume("JUST") || scanner.tryConsume("JUSTIFIED") -> {
                     scanner.tryConsume("RIGHT")
+                    justifiedRight = true
                 }
                 scanner.tryConsume("SIGN") -> {
                     scanner.tryConsume("IS")
@@ -244,6 +246,7 @@ internal class DataDivisionParser(
             explicitUsage = explicitUsage,
             value = value,
             blankWhenZero = blankWhenZero,
+            justifiedRight = justifiedRight,
             redefines = redefines,
             occurs = occurs,
             indexedBy = indexedBy,

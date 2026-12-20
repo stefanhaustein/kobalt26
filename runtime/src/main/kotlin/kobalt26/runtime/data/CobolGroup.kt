@@ -249,6 +249,7 @@ internal fun toConditionMatcher(spec: Any): ConditionMatcher = when (spec) {
 }
 
 open class CobolGroup : CobolItem() {
+    internal var initialValue: Any? = null
     private val children = mutableListOf<ChildEntry>()
     private var cursor: Int = 0
     private var maxEnd: Int = 0
@@ -263,8 +264,10 @@ open class CobolGroup : CobolItem() {
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val field = CobolField(spec, value)
         registerSequential(field)
         return ItemDelegateProvider(field)
     }
@@ -274,15 +277,21 @@ open class CobolGroup : CobolItem() {
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolField {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val field = CobolField(spec, value)
         field.cobolName = "FILLER"
         registerSequential(field)
         return field
     }
 
-    protected fun <T : CobolGroup> group(factory: () -> T): ItemDelegateProvider<T> {
+    protected fun <T : CobolGroup> group(
+        factory: () -> T,
+        value: Any? = null,
+    ): ItemDelegateProvider<T> {
         val child = factory()
+        child.initialValue = value
         registerSequential(child)
         return ItemDelegateProvider(child)
     }
@@ -302,8 +311,10 @@ open class CobolGroup : CobolItem() {
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val field = CobolField(spec, value)
         registerRedefines(target, field)
         return ItemDelegateProvider(field)
     }
@@ -324,9 +335,10 @@ open class CobolGroup : CobolItem() {
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         registerSequential(table)
         return ItemDelegateProvider(table)
@@ -350,9 +362,10 @@ open class CobolGroup : CobolItem() {
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         registerRedefines(target, table)
         return ItemDelegateProvider(table)
@@ -415,6 +428,17 @@ open class CobolGroup : CobolItem() {
     }
 
     override fun applyInitialValues() {
+        val init = initialValue
+        if (init != null) {
+            when (init) {
+                is FigurativeConstant -> assignFigurative(init)
+                is AllLiteral -> assignAll(init)
+                is String -> assignString(init)
+                is Number -> assignString(init.toCobolDecimal().toPlainString())
+                else -> throw IllegalArgumentException("Unsupported group initial value: $init")
+            }
+            return
+        }
         for (entry in children) {
             if (!entry.isRedefines) {
                 entry.item.applyInitialValues()

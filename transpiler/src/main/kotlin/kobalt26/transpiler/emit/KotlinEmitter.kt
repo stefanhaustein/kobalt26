@@ -228,7 +228,9 @@ class KotlinEmitter(
     ) {
         val pad = "    ".repeat(indent)
         if (item.name == "FILLER" && item.pic != null) {
-            val args = buildPicArgs(item.pic, item.usage, item.value, item.blankWhenZero)
+            val args = buildPicArgs(
+                item.pic, item.usage, item.value, item.blankWhenZero, item.justifiedRight,
+            )
             line("${pad}init { filler($args) }")
             return
         }
@@ -289,7 +291,14 @@ class KotlinEmitter(
                     "redefines($target, ::$groupClass)"
                 }
                 item.occurs != null -> "occurs(${item.occurs}, ::$groupClass)"
-                else -> "group(::$groupClass)"
+                else -> {
+                    val valPart = if (!isLinkage && item.value != null) {
+                        ", value = ${renderValue(item.value)}"
+                    } else {
+                        ""
+                    }
+                    "group(::$groupClass$valPart)"
+                }
             }
             line("${pad}val $propName by $delegate")
             for (cond in item.children.filter { it.isCondition }) {
@@ -304,6 +313,7 @@ class KotlinEmitter(
                 item.usage,
                 if (isLinkage) null else item.value,
                 item.blankWhenZero,
+                item.justifiedRight,
             )
             val delegate = when {
                 isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $args)"
@@ -372,6 +382,7 @@ class KotlinEmitter(
         usage: UsageIr,
         value: ValueSpecIr?,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): String {
         val parts = mutableListOf("\"${escapeKotlinString(pic)}\"")
         when (usage) {
@@ -390,6 +401,9 @@ class KotlinEmitter(
         }
         if (blankWhenZero) {
             parts.add("blankWhenZero = true")
+        }
+        if (justifiedRight) {
+            parts.add("justifiedRight = true")
         }
         return parts.joinToString(", ")
     }

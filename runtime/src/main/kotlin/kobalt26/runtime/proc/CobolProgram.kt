@@ -80,14 +80,20 @@ abstract class CobolProgram(
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val field = CobolField(spec, value)
         topLevelRecords.add(TopLevelRecord(field))
         return CobolGroup.ItemDelegateProvider(field)
     }
 
-    protected fun <T : CobolGroup> group(factory: () -> T): CobolGroup.ItemDelegateProvider<T> {
+    protected fun <T : CobolGroup> group(
+        factory: () -> T,
+        value: Any? = null,
+    ): CobolGroup.ItemDelegateProvider<T> {
         val child = factory()
+        child.initialValue = value
         topLevelRecords.add(TopLevelRecord(child))
         return CobolGroup.ItemDelegateProvider(child)
     }
@@ -107,8 +113,10 @@ abstract class CobolProgram(
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero), value)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
+        val field = CobolField(spec, value)
         topLevelRecords.add(TopLevelRecord(field, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -129,9 +137,10 @@ abstract class CobolProgram(
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         topLevelRecords.add(TopLevelRecord(table))
         return CobolGroup.ItemDelegateProvider(table)
@@ -155,9 +164,10 @@ abstract class CobolProgram(
         usage: Usage = Usage.DISPLAY,
         value: Any? = null,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage, blankWhenZero)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
         val table = CobolTable(List(times) { CobolField(spec, value) })
         topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(table)
@@ -192,8 +202,9 @@ abstract class CobolProgram(
         picture: String,
         usage: Usage = Usage.DISPLAY,
         blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero))
+        val field = CobolField(PicSpec.parse(picture, usage, blankWhenZero, justifiedRight))
         linkageRecords.add(field)
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -220,9 +231,11 @@ abstract class CobolProgram(
         times: Int,
         picture: String,
         usage: Usage = Usage.DISPLAY,
+        blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
         require(times > 0) { "OCCURS count must be positive: $times" }
-        val spec = PicSpec.parse(picture, usage)
+        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight)
         val table = CobolTable(List(times) { CobolField(spec) })
         linkageRecords.add(table)
         return CobolGroup.ItemDelegateProvider(table)
@@ -737,7 +750,9 @@ abstract class CobolProgram(
                     || source.pic.category == PicCategory.ALPHANUMERIC_EDITED
                     || source.pic.category == PicCategory.NUMERIC_EDITED)
                     && to.pic.category == PicCategory.ALPHANUMERIC -> {
-                    to.writeRawBytes(source.buffer, source.absoluteOffset, source.byteLength)
+                    to.writeAlphanumericBytes(
+                        source.buffer, source.absoluteOffset, source.byteLength,
+                    )
                 }
                 source.pic.category == PicCategory.NUMERIC
                     && to.pic.category == PicCategory.ALPHANUMERIC -> {

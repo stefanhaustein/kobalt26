@@ -4,6 +4,7 @@ package kobalt26.runtime
 
 import kobalt26.runtime.data.COMP_3
 import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.SPACES
 import kobalt26.runtime.data.ZEROS
 import kobalt26.runtime.data.allOf
 import kobalt26.runtime.encoding.CobolEncoding
@@ -294,5 +295,49 @@ class EditedPicAndVerbsTest {
 
         ThreeFixesProg().run()
         assertEquals("90|N|.0000/92653,58979,32|07\n", out.toString())
+    }
+
+    @Test
+    fun justifiedRightGroupValueEditedValueAndFloatingFrac() {
+        val out = StringBuilder()
+
+        class ValGroup : CobolGroup() {
+            val AMT by pic("\$999.99")
+        }
+
+        class EditEdgeProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val GRP by group(::ValGroup, value = "\$123.45")
+            val JUST_F by pic("X(7)", justifiedRight = true)
+            val AE_INIT by pic("ABA", value = "ABC")
+            val AE_FIG by pic("XX0XXBXXX")
+            val FLOAT_P by pic("+++++.++")
+            val CHECK_Z1 by pic("\$.**")
+            val CHECK_Z2 by pic("\$**.**CR")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                val initVal = AE_INIT.stringValue()
+                move("DEF", to = AE_INIT)
+                move("ABCDE", to = JUST_F)
+                move(SPACES, to = AE_FIG)
+                move(BigDecimal("12.00"), to = FLOAT_P)
+                move(ZEROS, to = CHECK_Z1)
+                move(ZEROS, to = CHECK_Z2)
+                display(
+                    GRP.AMT, "|", JUST_F, "|", initVal, "|", AE_INIT, "|",
+                    AE_FIG, "|", FLOAT_P, "|", CHECK_Z1, "|", CHECK_Z2,
+                )
+                stopRun()
+            }
+        }
+
+        EditEdgeProg().run()
+        assertEquals(
+            "\$123.45|  ABCDE|ABC|D E|  0      |  +12.00|*.**|***." + "****\n",
+            out.toString(),
+        )
     }
 }

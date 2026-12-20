@@ -65,6 +65,7 @@ data class PicSpec(
     val decimalScale: Int = fractionalDigits,
     val floatingChar: Char? = null,
     val blankWhenZero: Boolean = false,
+    val justifiedRight: Boolean = false,
 ) {
     val totalDigits: Int get() = integerDigits + fractionalDigits
 
@@ -141,9 +142,7 @@ data class PicSpec(
                     when (tok.kind) {
                         EditTokenKind.DECIMAL_POINT -> append('.')
                         EditTokenKind.IMPLIED_V -> {}
-                        EditTokenKind.CR, EditTokenKind.DB -> append("  ")
-                        EditTokenKind.FIXED_CURRENCY -> append('$')
-                        else -> append('*')
+                        else -> repeat(tok.width) { append('*') }
                     }
                 }
             }
@@ -348,6 +347,7 @@ data class PicSpec(
             raw: String,
             usage: Usage = Usage.DISPLAY,
             blankWhenZero: Boolean = false,
+            justifiedRight: Boolean = false,
         ): PicSpec {
             val text = raw.trim().uppercase()
             require(text.isNotEmpty()) { "PIC string must not be empty" }
@@ -438,6 +438,7 @@ data class PicSpec(
                     integerDigits = 0,
                     fractionalDigits = 0,
                     charLength = alphaCount + intDigits,
+                    justifiedRight = justifiedRight,
                 )
             } else {
                 require(intDigits + fracDigits > 0) { "Numeric PIC '$raw' has no digits" }
@@ -550,13 +551,13 @@ data class PicSpec(
                     "0" -> tokens.add(EditToken(EditTokenKind.ZERO_INSERT))
                     "+" -> {
                         signed = true
-                        if (floatingChar == '+' && !inFraction) {
+                        if (floatingChar == '+') {
                             if (!seenFloatLead) {
                                 tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '+'))
                                 seenFloatLead = true
                             } else {
                                 tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '+'))
-                                intDigits++
+                                if (inFraction) fracDigits++ else intDigits++
                             }
                         } else {
                             tokens.add(EditToken(EditTokenKind.FIXED_PLUS))
@@ -564,26 +565,26 @@ data class PicSpec(
                     }
                     "-" -> {
                         signed = true
-                        if (floatingChar == '-' && !inFraction) {
+                        if (floatingChar == '-') {
                             if (!seenFloatLead) {
                                 tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '-'))
                                 seenFloatLead = true
                             } else {
                                 tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '-'))
-                                intDigits++
+                                if (inFraction) fracDigits++ else intDigits++
                             }
                         } else {
                             tokens.add(EditToken(EditTokenKind.FIXED_MINUS))
                         }
                     }
                     "$" -> {
-                        if (floatingChar == '$' && !inFraction) {
+                        if (floatingChar == '$') {
                             if (!seenFloatLead) {
                                 tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '$'))
                                 seenFloatLead = true
                             } else {
                                 tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '$'))
-                                intDigits++
+                                if (inFraction) fracDigits++ else intDigits++
                             }
                         } else {
                             tokens.add(EditToken(EditTokenKind.FIXED_CURRENCY))

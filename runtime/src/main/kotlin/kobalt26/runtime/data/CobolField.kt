@@ -24,7 +24,14 @@ class CobolField(
         when (init) {
             is FigurativeConstant -> assignFigurative(init)
             is AllLiteral -> assignAll(init)
-            is String -> assignString(init)
+            is String -> if (pic.category == PicCategory.ALPHANUMERIC_EDITED
+                || pic.category == PicCategory.NUMERIC_EDITED
+            ) {
+                val encoded = encoding.encode(init)
+                writeRawBytes(encoded, 0, encoded.size)
+            } else {
+                assignString(init)
+            }
             is Int -> assignDecimal(BigDecimal.valueOf(init.toLong()))
             is Long -> assignDecimal(BigDecimal.valueOf(init))
             is Double -> assignDecimal(BigDecimal.valueOf(init))
@@ -65,12 +72,32 @@ class CobolField(
 
     fun longValue(): Long = decimal().toLong()
 
+    fun writeAlphanumericBytes(
+        source: ByteArray,
+        srcOffset: Int = 0,
+        srcLength: Int = source.size - srcOffset,
+    ) {
+        ensureBound()
+        if (!pic.justifiedRight) {
+            writeRawBytes(source, srcOffset, srcLength)
+            return
+        }
+        if (srcLength >= byteLength) {
+            val start = srcOffset + (srcLength - byteLength)
+            System.arraycopy(source, start, buffer, absoluteOffset, byteLength)
+        } else {
+            val padLen = byteLength - srcLength
+            buffer.fill(encoding.spaceByte, absoluteOffset, absoluteOffset + padLen)
+            System.arraycopy(source, srcOffset, buffer, absoluteOffset + padLen, srcLength)
+        }
+    }
+
     override fun assignString(value: String) {
         ensureBound()
         when (pic.category) {
             PicCategory.ALPHANUMERIC -> {
                 val encoded = encoding.encode(value)
-                writeRawBytes(encoded, 0, encoded.size)
+                writeAlphanumericBytes(encoded, 0, encoded.size)
             }
             PicCategory.ALPHANUMERIC_EDITED -> {
                 val formatted = pic.formatAlphanumericEdited(value)
@@ -87,6 +114,19 @@ class CobolField(
 
     override fun assignFigurative(constant: FigurativeConstant) {
         ensureBound()
+        if (pic.category == PicCategory.ALPHANUMERIC_EDITED) {
+            val fill = figurativeFillByte(constant)
+            val slashByte = encoding.encode("/")[0]
+            for ((i, sym) in pic.alphaEditMask.withIndex()) {
+                buffer[absoluteOffset + i] = when (sym) {
+                    'B' -> encoding.spaceByte
+                    '0' -> encoding.zeroByte
+                    '/' -> slashByte
+                    else -> fill
+                }
+            }
+            return
+        }
         if (constant == FigurativeConstant.ZEROS
             && (pic.category == PicCategory.NUMERIC || pic.category == PicCategory.NUMERIC_EDITED)
         ) {

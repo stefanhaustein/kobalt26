@@ -51,6 +51,7 @@ data class DataItemIr(
     val explicitUsage: Boolean = false,
     val value: ValueSpecIr? = null,
     val blankWhenZero: Boolean = false,
+    val justifiedRight: Boolean = false,
     val redefines: String? = null,
     val occurs: Int? = null,
     val indexedBy: List<String> = emptyList(),

@@ -211,10 +211,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Transpiled to Kotlin | 66 / 95 |
 | Compiled with kotlinc | 66 / 66 |
 | Executed to completion | 66 / 66 |
-| Passed with 0 `FAIL*` lines | 54 / 66 |
+| Passed with 0 `FAIL*` lines | 59 / 66 |
 
 The remaining gaps are mainly out-of-scope or unimplemented COBOL features (such as ACCEPT, ALTER,
-level-66 RENAMES, SIGN SEPARATE, and a handful of edited-picture and arithmetic edge cases).
+level-66 RENAMES, SIGN SEPARATE, and custom ALPHABET / PROGRAM COLLATING SEQUENCE clauses).
 
 ## Running Tests
 

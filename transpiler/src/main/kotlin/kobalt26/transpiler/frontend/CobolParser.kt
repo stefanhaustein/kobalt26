@@ -9,10 +9,16 @@ import kobalt26.transpiler.ir.FieldRefIr
 import kobalt26.transpiler.ir.FileDescIr
 import kobalt26.transpiler.ir.FileOrgIr
 import kobalt26.transpiler.ir.FileSelectIr
+import kobalt26.transpiler.ir.InspectConvertIr
+import kobalt26.transpiler.ir.InspectReplaceIr
+import kobalt26.transpiler.ir.InspectTallyIr
 import kobalt26.transpiler.ir.OpenModeIr
 import kobalt26.transpiler.ir.ParagraphIr
+import kobalt26.transpiler.ir.RefModIr
 import kobalt26.transpiler.ir.StatementIr
+import kobalt26.transpiler.ir.StringPartIr
 import kobalt26.transpiler.ir.SymbolResolver
+import kobalt26.transpiler.ir.UnstringDelimIr
 import kobalt26.transpiler.ir.UsageIr
 import kobalt26.transpiler.ir.ValueSpecIr
 import kobalt26.transpiler.ir.VaryingIr
@@ -291,6 +297,7 @@ class CobolParser(
         var blankWhenZero = false
         var redefines: String? = null
         var occurs: Int? = null
+        val indexedBy = mutableListOf<String>()
 
         while (!scanner.eof && !isSymbol(".")) {
             when {
@@ -323,6 +330,13 @@ class CobolParser(
                         ?: throw scanner.exception("Expected OCCURS integer, got '$countText'")
                     scanner.tryConsume("TIMES")
                 }
+                scanner.tryConsume("INDEXED") -> {
+                    scanner.tryConsume("BY")
+                    while (!scanner.eof && !isSymbol(".") && scanner.current.text !in DATA_CLAUSE_KEYWORDS) {
+                        indexedBy.add(scanner.consume(CobolTokenType.WORD).text)
+                        scanner.tryConsume(",")
+                    }
+                }
                 scanner.tryConsume("VALUE") || scanner.tryConsume("VALUES") -> {
                     scanner.tryConsume("IS") || scanner.tryConsume("ARE")
                     value = if (level == 88) parseConditionValues() else parseSingleValue()
@@ -343,6 +357,7 @@ class CobolParser(
             blankWhenZero = blankWhenZero,
             redefines = redefines,
             occurs = occurs,
+            indexedBy = indexedBy,
         )
     }
 
@@ -530,6 +545,10 @@ class CobolParser(
             "INITIALIZE" -> parseInitialize()
             "COMPUTE" -> parseCompute()
             "SET" -> parseSet()
+            "STRING" -> parseString()
+            "UNSTRING" -> parseUnstring()
+            "INSPECT" -> parseInspect()
+            "SEARCH" -> parseSearch()
             "IF" -> parseIf()
             "EVALUATE" -> parseEvaluate()
             "PERFORM" -> parsePerform()
@@ -702,12 +721,209 @@ class CobolParser(
         return emptyList()
     }
 
-    private fun parseSet(): StatementIr.SetTrue {
+    private fun parseSet(): StatementIr {
         scanner.consume("SET")
         val target = parseFieldRef()
-        scanner.consume("TO")
-        scanner.consume("TRUE")
-        return StatementIr.SetTrue(target)
+        return when {
+            scanner.tryConsume("TO") -> {
+                if (scanner.tryConsume("TRUE")) {
+                    StatementIr.SetTrue(target)
+                } else {
+                    StatementIr.SetIndex(target, "TO", parseAtomExpr())
+                }
+            }
+            scanner.tryConsume("UP") -> {
+                scanner.consume("BY")
+                StatementIr.SetIndex(target, "UP", parseAtomExpr())
+            }
+            scanner.tryConsume("DOWN") -> {
+                scanner.consume("BY")
+                StatementIr.SetIndex(target, "DOWN", parseAtomExpr())
+            }
+            else -> throw scanner.exception("Expected TO, UP BY, or DOWN BY in SET")
+        }
+    }
+
+    private fun parseString(): StatementIr.StringStmt {
+        scanner.consume("STRING")
+        val parts = mutableListOf<StringPartIr>()
+        while (!scanner.eof && !isWord("INTO")) {
+            val values = mutableListOf<ExprIr>()
+            while (!scanner.eof && !isWord("DELIMITED") && !isWord("INTO")) {
+                values.add(parseAtomExpr())
+                scanner.tryConsume(",")
+            }
+            var delim: ExprIr? = null
+            if (scanner.tryConsume("DELIMITED")) {
+                scanner.tryConsume("BY")
+                delim = if (scanner.tryConsume("SIZE")) null else parseAtomExpr()
+            }
+            for (v in values) {
+                parts.add(StringPartIr(v, delim))
+            }
+        }
+        scanner.consume("INTO")
+        val into = parseFieldRef()
+        var pointer: FieldRefIr? = null
+        var onOverflow = emptyList<StatementIr>()
+        var notOnOverflow = emptyList<StatementIr>()
+
+        while (!scanner.eof && !isSymbol(".")) {
+            when {
+                scanner.tryConsume("WITH") || isWord("POINTER") -> {
+                    scanner.consume("POINTER")
+                    pointer = parseFieldRef()
+                }
+                scanner.tryConsume("ON") || isWord("OVERFLOW") -> {
+                    scanner.consume("OVERFLOW")
+                    onOverflow = parseStatementsUntil("NOT", "END-STRING")
+                }
+                isWord("NOT") -> {
+                    scanner.consume("NOT")
+                    scanner.tryConsume("ON")
+                    scanner.consume("OVERFLOW")
+                    notOnOverflow = parseStatementsUntil("END-STRING")
+                }
+                else -> break
+            }
+        }
+        scanner.tryConsume("END-STRING")
+        return StatementIr.StringStmt(parts, into, pointer, onOverflow, notOnOverflow)
+    }
+
+    private fun parseUnstring(): StatementIr.UnstringStmt {
+        scanner.consume("UNSTRING")
+        val source = parseAtomExpr()
+        val delimiters = mutableListOf<UnstringDelimIr>()
+        if (scanner.tryConsume("DELIMITED")) {
+            scanner.tryConsume("BY")
+            do {
+                val all = scanner.tryConsume("ALL")
+                val delimVal = parseAtomExpr()
+                delimiters.add(UnstringDelimIr(delimVal, all))
+            } while (scanner.tryConsume("OR"))
+        }
+        scanner.consume("INTO")
+        val into = mutableListOf<FieldRefIr>()
+        while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()
+            && !isWord("WITH") && !isWord("POINTER") && !isWord("TALLYING")
+            && !isWord("ON") && !isWord("OVERFLOW") && !isWord("NOT")
+        ) {
+            into.add(parseFieldRef())
+            scanner.tryConsume(",")
+        }
+        var pointer: FieldRefIr? = null
+        var tallying: FieldRefIr? = null
+        var onOverflow = emptyList<StatementIr>()
+        var notOnOverflow = emptyList<StatementIr>()
+
+        while (!scanner.eof && !isSymbol(".")) {
+            when {
+                scanner.tryConsume("WITH") || isWord("POINTER") -> {
+                    scanner.consume("POINTER")
+                    pointer = parseFieldRef()
+                }
+                scanner.tryConsume("TALLYING") -> {
+                    scanner.tryConsume("IN")
+                    tallying = parseFieldRef()
+                }
+                scanner.tryConsume("ON") || isWord("OVERFLOW") -> {
+                    scanner.consume("OVERFLOW")
+                    onOverflow = parseStatementsUntil("NOT", "END-UNSTRING")
+                }
+                isWord("NOT") -> {
+                    scanner.consume("NOT")
+                    scanner.tryConsume("ON")
+                    scanner.consume("OVERFLOW")
+                    notOnOverflow = parseStatementsUntil("END-UNSTRING")
+                }
+                else -> break
+            }
+        }
+        scanner.tryConsume("END-UNSTRING")
+        return StatementIr.UnstringStmt(source, delimiters, into, pointer, tallying, onOverflow, notOnOverflow)
+    }
+
+    private fun parseInspect(): StatementIr.InspectStmt {
+        scanner.consume("INSPECT")
+        val target = parseFieldRef()
+        val tallying = mutableListOf<InspectTallyIr>()
+        val replacing = mutableListOf<InspectReplaceIr>()
+        var converting: InspectConvertIr? = null
+
+        fun parseBeforeAfter(): Pair<ExprIr?, ExprIr?> {
+            var before: ExprIr? = null
+            var after: ExprIr? = null
+            while (isWord("BEFORE") || isWord("AFTER")) {
+                if (scanner.tryConsume("BEFORE")) {
+                    scanner.tryConsume("INITIAL")
+                    before = parseAtomExpr()
+                } else if (scanner.tryConsume("AFTER")) {
+                    scanner.tryConsume("INITIAL")
+                    after = parseAtomExpr()
+                }
+            }
+            return before to after
+        }
+
+        if (scanner.tryConsume("TALLYING")) {
+            while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()
+                && !isWord("REPLACING") && !isWord("CONVERTING")
+            ) {
+                val counter = parseFieldRef()
+                scanner.consume("FOR")
+                while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()
+                    && !isWord("REPLACING") && !isWord("CONVERTING")
+                    && (isWord("CHARACTERS") || isWord("ALL") || isWord("LEADING") || isWord("FIRST"))
+                ) {
+                    val mode = scanner.consume(CobolTokenType.WORD).text
+                    val pattern = if (mode == "CHARACTERS") null else parseAtomExpr()
+                    val (before, after) = parseBeforeAfter()
+                    tallying.add(InspectTallyIr(counter, mode, pattern, before, after))
+                }
+            }
+        }
+        if (scanner.tryConsume("REPLACING")) {
+            while (!scanner.eof && !isSymbol(".") && !isStatementBoundary()
+                && (isWord("CHARACTERS") || isWord("ALL") || isWord("LEADING") || isWord("FIRST"))
+            ) {
+                val mode = scanner.consume(CobolTokenType.WORD).text
+                val pattern = if (mode == "CHARACTERS") null else parseAtomExpr()
+                scanner.consume("BY")
+                val by = parseAtomExpr()
+                val (before, after) = parseBeforeAfter()
+                replacing.add(InspectReplaceIr(mode, pattern, by, before, after))
+            }
+        }
+        if (scanner.tryConsume("CONVERTING")) {
+            val from = parseAtomExpr()
+            scanner.consume("TO")
+            val to = parseAtomExpr()
+            val (before, after) = parseBeforeAfter()
+            converting = InspectConvertIr(from, to, before, after)
+        }
+        return StatementIr.InspectStmt(target, tallying, replacing, converting)
+    }
+
+    private fun parseSearch(): StatementIr.Search {
+        scanner.consume("SEARCH")
+        val table = parseFieldRef()
+        val index = if (scanner.tryConsume("VARYING")) parseFieldRef() else null
+        var atEnd = emptyList<StatementIr>()
+        if (isWord("AT") || isWord("END")) {
+            scanner.tryConsume("AT")
+            if (scanner.tryConsume("END")) {
+                atEnd = parseStatementsUntil("WHEN", "END-SEARCH")
+            }
+        }
+        val branches = mutableListOf<WhenBranchIr>()
+        while (scanner.tryConsume("WHEN")) {
+            val cond = parseExpr()
+            val body = parseStatementsUntil("WHEN", "END-SEARCH")
+            branches.add(WhenBranchIr(cond, body))
+        }
+        scanner.tryConsume("END-SEARCH")
+        return StatementIr.Search(table, index, atEnd, branches)
     }
 
     private fun parseIf(): StatementIr.If {
@@ -938,14 +1154,27 @@ class CobolParser(
         while (scanner.tryConsume("OF") || scanner.tryConsume("IN")) {
             qualifiers.add(scanner.consume(CobolTokenType.WORD).text)
         }
-        val subscript = if (scanner.tryConsume("(")) {
-            val idx = parseExpr()
-            scanner.consume(")")
-            idx
-        } else {
-            null
+        var subscript: ExprIr? = null
+        var refMod: RefModIr? = null
+        if (scanner.tryConsume("(")) {
+            val first = parseExpr()
+            if (scanner.tryConsume(":")) {
+                val len = if (isSymbol(")")) null else parseExpr()
+                scanner.consume(")")
+                refMod = RefModIr(first, len)
+            } else {
+                scanner.consume(")")
+                subscript = first
+                if (scanner.tryConsume("(")) {
+                    val start = parseExpr()
+                    scanner.consume(":")
+                    val len = if (isSymbol(")")) null else parseExpr()
+                    scanner.consume(")")
+                    refMod = RefModIr(start, len)
+                }
+            }
         }
-        return FieldRefIr(name = name, qualifiers = qualifiers, subscript = subscript)
+        return FieldRefIr(name = name, qualifiers = qualifiers, subscript = subscript, refMod = refMod)
     }
 
     private fun isWord(word: String): Boolean =
@@ -976,7 +1205,7 @@ class CobolParser(
     companion object {
         private val DATA_CLAUSE_KEYWORDS = setOf(
             "PIC", "PICTURE", "USAGE", "DISPLAY", "COMP", "COMP-3", "COMP-4",
-            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "VALUE", "VALUES", "BLANK",
+            "BINARY", "PACKED-DECIMAL", "REDEFINES", "OCCURS", "INDEXED", "VALUE", "VALUES", "BLANK",
         )
 
         private val FIGURATIVE_NAMES = setOf(
@@ -986,6 +1215,7 @@ class CobolParser(
 
         private val STATEMENT_KEYWORDS = setOf(
             "MOVE", "ADD", "SUBTRACT", "MULTIPLY", "DIVIDE", "INITIALIZE", "COMPUTE", "SET",
+            "STRING", "END-STRING", "UNSTRING", "END-UNSTRING", "INSPECT", "SEARCH", "END-SEARCH",
             "IF", "ELSE", "END-IF",
             "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "END-PERFORM",
             "OPEN", "READ", "WRITE", "CLOSE", "END-READ",

@@ -3,6 +3,7 @@ package kobalt26.runtime.proc
 import kobalt26.runtime.data.CobolConditionDelegate
 import kobalt26.runtime.data.CobolField
 import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.CobolIndex
 import kobalt26.runtime.data.CobolItem
 import kobalt26.runtime.data.CobolTable
 import kobalt26.runtime.data.FigurativeConstant
@@ -16,6 +17,10 @@ import kobalt26.runtime.io.CobolFileSystem
 import kobalt26.runtime.io.FileOrganization
 import kobalt26.runtime.io.LocalCobolFileSystem
 import kobalt26.runtime.io.OpenMode
+import kobalt26.runtime.ops.CobolStringOps
+import kobalt26.runtime.ops.InspectMode
+import kobalt26.runtime.ops.StringPart
+import kobalt26.runtime.ops.UnstringDelimiter
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.properties.ReadOnlyProperty
@@ -128,6 +133,9 @@ abstract class CobolProgram(
         matchers = values.map(::toConditionMatcher),
         falseMatcher = falseValue?.let(::toConditionMatcher),
     )
+
+    protected fun cobolIndex(): CobolGroup.IndexDelegateProvider =
+        CobolGroup.IndexDelegateProvider(CobolIndex())
 
     // --- Linkage section delegates ---
 
@@ -816,6 +824,120 @@ abstract class CobolProgram(
 
     protected fun close(vararg targetFiles: CobolFile<*>) {
         for (f in targetFiles) f.close()
+    }
+
+    // --- String and table verbs ---
+
+    protected fun string(
+        vararg parts: StringPart,
+        into: CobolItem,
+        pointer: CobolField? = null,
+        onOverflow: (() -> Unit)? = null,
+        notOnOverflow: (() -> Unit)? = null,
+    ) {
+        CobolStringOps.executeString(
+            parts = parts.toList(),
+            into = into,
+            encoding = encoding,
+            pointer = pointer,
+            onOverflow = onOverflow,
+            notOnOverflow = notOnOverflow,
+        )
+    }
+
+    protected fun unstring(
+        source: CobolItem,
+        delimiters: List<UnstringDelimiter> = emptyList(),
+        into: List<CobolField>,
+        pointer: CobolField? = null,
+        tallying: CobolField? = null,
+        onOverflow: (() -> Unit)? = null,
+        notOnOverflow: (() -> Unit)? = null,
+    ) {
+        CobolStringOps.executeUnstring(
+            source = source,
+            delimiters = delimiters,
+            into = into,
+            encoding = encoding,
+            pointer = pointer,
+            tallying = tallying,
+            onOverflow = onOverflow,
+            notOnOverflow = notOnOverflow,
+        )
+    }
+
+    protected fun inspectTallying(
+        target: CobolItem,
+        counter: CobolField,
+        mode: InspectMode,
+        pattern: Any? = null,
+        before: Any? = null,
+        after: Any? = null,
+    ) {
+        CobolStringOps.executeInspectTallying(target, counter, mode, pattern, before, after, encoding)
+    }
+
+    protected fun inspectReplacing(
+        target: CobolItem,
+        mode: InspectMode,
+        pattern: Any? = null,
+        by: Any,
+        before: Any? = null,
+        after: Any? = null,
+    ) {
+        CobolStringOps.executeInspectReplacing(target, mode, pattern, by, before, after, encoding)
+    }
+
+    protected fun inspectConverting(
+        target: CobolItem,
+        from: Any,
+        to: Any,
+        before: Any? = null,
+        after: Any? = null,
+    ) {
+        CobolStringOps.executeInspectConverting(target, from, to, before, after, encoding)
+    }
+
+    protected fun setIndex(index: CobolIndex, to: Int) {
+        index.value = to
+    }
+
+    protected fun setIndex(index: CobolIndex, to: CobolField) {
+        index.value = to.intValue()
+    }
+
+    protected fun setIndexUp(index: CobolIndex, by: Int) {
+        index.value += by
+    }
+
+    protected fun setIndexUp(index: CobolIndex, by: CobolField) {
+        index.value += by.intValue()
+    }
+
+    protected fun setIndexDown(index: CobolIndex, by: Int) {
+        index.value -= by
+    }
+
+    protected fun setIndexDown(index: CobolIndex, by: CobolField) {
+        index.value -= by.intValue()
+    }
+
+    protected fun search(
+        table: CobolTable<*>,
+        index: CobolIndex,
+        atEnd: (() -> Unit)? = null,
+        whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
+    ) {
+        while (index.value <= table.size) {
+            for ((cond, body) in whenBranches) {
+                if (cond()) {
+                    body()
+                    return
+                }
+            }
+            index.value++
+        }
+        atEnd?.invoke()
     }
 
     // --- Output ---

@@ -6,6 +6,16 @@ import kotlin.properties.ReadOnlyProperty
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
+class CobolIndex(
+    var value: Int = 1,
+) {
+    var cobolName: String = ""
+        internal set
+
+    operator fun compareTo(other: Int): Int = value.compareTo(other)
+    operator fun compareTo(other: CobolIndex): Int = value.compareTo(other.value)
+}
+
 class CobolTable<T : CobolItem>(
     private val elements: List<T>,
 ) : CobolItem() {
@@ -29,6 +39,8 @@ class CobolTable<T : CobolItem>(
     }
 
     operator fun get(index: CobolField): T = get(index.intValue())
+
+    operator fun get(index: CobolIndex): T = get(index.value)
 
     override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
         this.buffer = buffer
@@ -232,6 +244,18 @@ open class CobolGroup : CobolItem() {
         matchers = values.map(::toConditionMatcher),
         falseMatcher = falseValue?.let(::toConditionMatcher),
     )
+
+    protected fun cobolIndex(): IndexDelegateProvider = IndexDelegateProvider(CobolIndex())
+
+    class IndexDelegateProvider(private val index: CobolIndex) {
+        operator fun provideDelegate(
+            thisRef: Any?,
+            property: KProperty<*>,
+        ): ReadOnlyProperty<Any?, CobolIndex> {
+            index.cobolName = property.name
+            return ReadOnlyProperty { _, _ -> index }
+        }
+    }
 
     internal fun registerSequential(item: CobolItem) {
         item.localOffset = cursor

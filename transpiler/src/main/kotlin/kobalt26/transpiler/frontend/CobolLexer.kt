@@ -31,7 +31,7 @@ object CobolLexer {
             Regex("\\d+\\.\\d+") to CobolTokenType.NUMBER,
             Regex("[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*") to CobolTokenType.WORD,
             Regex("<=|>=|<>|\\*\\*") to CobolTokenType.SYMBOL,
-            Regex("[.()+\\-*/=<>,;$]") to CobolTokenType.SYMBOL,
+            Regex("[.()+\\-*/=<>,;$:]") to CobolTokenType.SYMBOL,
         )
         val tokens = lexer.asSequence()
             .filter { it.type != CobolTokenType.WHITESPACE }

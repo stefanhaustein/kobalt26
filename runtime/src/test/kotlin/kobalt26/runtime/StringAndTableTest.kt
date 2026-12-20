@@ -1,0 +1,120 @@
+@file:Suppress("PropertyName")
+
+package kobalt26.runtime
+
+import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.SPACES
+import kobalt26.runtime.encoding.CobolEncoding
+import kobalt26.runtime.ops.InspectMode
+import kobalt26.runtime.ops.StringPart
+import kobalt26.runtime.ops.UnstringDelimiter
+import kobalt26.runtime.proc.CobolProgram
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class StringAndTableTest {
+
+    @Test
+    fun sliceStringUnstringInspectAndSearchUnderEbcdic() {
+        val out = StringBuilder()
+
+        class CodeEntry : CobolGroup() {
+            val CE_KEY by pic("X(3)")
+            val CE_NAME by pic("X(6)")
+        }
+
+        class CodeTable : CobolGroup() {
+            val CODE_ENTRY by occurs(3, ::CodeEntry)
+        }
+
+        class OpsProg : CobolProgram(CobolEncoding.EBCDIC_1047, out) {
+            val TEXT by pic("X(8)", value = "ABCDEFGH")
+            val FIRST by pic("X(6)", value = "ADA   ")
+            val LAST by pic("X(8)", value = "LOVELACE")
+            val JOINED by pic("X(15)", value = SPACES)
+            val PTR by pic("9(2)", value = 1)
+            val CSV by pic("X(12)", value = "ONE,TWO;3   ")
+            val P1 by pic("X(4)", value = SPACES)
+            val P2 by pic("X(4)", value = SPACES)
+            val P3 by pic("X(4)", value = SPACES)
+            val TALLY by pic("9(2)", value = 0)
+            val WORK by pic("X(10)", value = "00a-b-c:ab")
+            val LEAD_Z by pic("9(2)", value = 0)
+            val CODE_TABLE by group(::CodeTable)
+            val C_IDX by cobolIndex()
+            val FOUND by pic("X(6)", value = SPACES)
+
+            val MAIN by paragraph {
+                move("99", to = TEXT.slice(3, 2))
+                display("SL=", TEXT, ":", TEXT.slice(5))
+
+                string(
+                    StringPart(FIRST, delimitedBy = SPACES),
+                    StringPart("-"),
+                    StringPart(LAST, delimitedBy = SPACES),
+                    into = JOINED,
+                    pointer = PTR,
+                )
+                display("STR=[", JOINED, "] PTR=", PTR)
+
+                unstring(
+                    source = CSV,
+                    delimiters = listOf(UnstringDelimiter(","), UnstringDelimiter(";")),
+                    into = listOf(P1, P2, P3),
+                    tallying = TALLY,
+                )
+                display("UN=[", P1, "|", P2, "|", P3, "] T=", TALLY)
+
+                inspectTallying(WORK, counter = LEAD_Z, mode = InspectMode.LEADING, pattern = "0")
+                inspectReplacing(WORK, mode = InspectMode.ALL, pattern = "-", by = "/")
+                inspectConverting(WORK, from = "abc", to = "XYZ", before = ":")
+                display("INS=[", WORK, "] Z=", LEAD_Z)
+
+                move("USD", to = CODE_TABLE.CODE_ENTRY[1].CE_KEY)
+                move("DOLLAR", to = CODE_TABLE.CODE_ENTRY[1].CE_NAME)
+                move("EUR", to = CODE_TABLE.CODE_ENTRY[2].CE_KEY)
+                move("EURO", to = CODE_TABLE.CODE_ENTRY[2].CE_NAME)
+                move("GBP", to = CODE_TABLE.CODE_ENTRY[3].CE_KEY)
+                move("POUND", to = CODE_TABLE.CODE_ENTRY[3].CE_NAME)
+
+                setIndex(C_IDX, to = 1)
+                search(
+                    table = CODE_TABLE.CODE_ENTRY,
+                    index = C_IDX,
+                    atEnd = { move("NONE", to = FOUND) },
+                    whenBranches = listOf(
+                        { CODE_TABLE.CODE_ENTRY[C_IDX].CE_KEY.isEqualTo("EUR") } to {
+                            move(CODE_TABLE.CODE_ENTRY[C_IDX].CE_NAME, to = FOUND)
+                        },
+                    ),
+                )
+                display("F1=[", FOUND, "]")
+
+                setIndex(C_IDX, to = 1)
+                search(
+                    table = CODE_TABLE.CODE_ENTRY,
+                    index = C_IDX,
+                    atEnd = { move("NONE", to = FOUND) },
+                    whenBranches = listOf(
+                        { CODE_TABLE.CODE_ENTRY[C_IDX].CE_KEY.isEqualTo("JPY") } to {
+                            move(CODE_TABLE.CODE_ENTRY[C_IDX].CE_NAME, to = FOUND)
+                        },
+                    ),
+                )
+                display("F2=[", FOUND, "]")
+                stopRun()
+            }
+        }
+
+        OpsProg().run()
+        assertEquals(
+            "SL=AB99EFGH:EFGH\n" +
+                "STR=[ADA-LOVELACE   ] PTR=13\n" +
+                "UN=[ONE |TWO |3   ] T=03\n" +
+                "INS=[00X/Y/Z:ab] Z=02\n" +
+                "F1=[EURO  ]\n" +
+                "F2=[NONE  ]\n",
+            out.toString(),
+        )
+    }
+}

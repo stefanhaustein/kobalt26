@@ -50,6 +50,7 @@ data class DataItemIr(
     val blankWhenZero: Boolean = false,
     val redefines: String? = null,
     val occurs: Int? = null,
+    val indexedBy: List<String> = emptyList(),
     val children: List<DataItemIr> = emptyList(),
     val copybookClass: String? = null,
 ) {
@@ -58,11 +59,51 @@ data class DataItemIr(
     val isGroup: Boolean get() = pic == null && !isCondition
 }
 
+data class RefModIr(
+    val start: ExprIr,
+    val length: ExprIr? = null,
+)
+
 data class FieldRefIr(
     val name: String,
     val qualifiers: List<String> = emptyList(),
     val subscript: ExprIr? = null,
+    val refMod: RefModIr? = null,
     val resolvedPath: List<String> = emptyList(),
+    val occursDepth: Int? = null,
+)
+
+data class StringPartIr(
+    val value: ExprIr,
+    val delimitedBy: ExprIr? = null,
+)
+
+data class UnstringDelimIr(
+    val value: ExprIr,
+    val all: Boolean = false,
+)
+
+data class InspectTallyIr(
+    val counter: FieldRefIr,
+    val mode: String,
+    val pattern: ExprIr? = null,
+    val before: ExprIr? = null,
+    val after: ExprIr? = null,
+)
+
+data class InspectReplaceIr(
+    val mode: String,
+    val pattern: ExprIr? = null,
+    val by: ExprIr,
+    val before: ExprIr? = null,
+    val after: ExprIr? = null,
+)
+
+data class InspectConvertIr(
+    val from: ExprIr,
+    val to: ExprIr,
+    val before: ExprIr? = null,
+    val after: ExprIr? = null,
 )
 
 sealed interface ExprIr {
@@ -128,6 +169,39 @@ sealed interface StatementIr {
         val onSizeError: List<StatementIr> = emptyList(),
     ) : StatementIr
     data class SetTrue(val target: FieldRefIr) : StatementIr
+    data class SetIndex(
+        val index: FieldRefIr,
+        val mode: String,
+        val value: ExprIr,
+    ) : StatementIr
+    data class StringStmt(
+        val parts: List<StringPartIr>,
+        val into: FieldRefIr,
+        val pointer: FieldRefIr? = null,
+        val onOverflow: List<StatementIr> = emptyList(),
+        val notOnOverflow: List<StatementIr> = emptyList(),
+    ) : StatementIr
+    data class UnstringStmt(
+        val source: ExprIr,
+        val delimiters: List<UnstringDelimIr> = emptyList(),
+        val into: List<FieldRefIr>,
+        val pointer: FieldRefIr? = null,
+        val tallying: FieldRefIr? = null,
+        val onOverflow: List<StatementIr> = emptyList(),
+        val notOnOverflow: List<StatementIr> = emptyList(),
+    ) : StatementIr
+    data class InspectStmt(
+        val target: FieldRefIr,
+        val tallying: List<InspectTallyIr> = emptyList(),
+        val replacing: List<InspectReplaceIr> = emptyList(),
+        val converting: InspectConvertIr? = null,
+    ) : StatementIr
+    data class Search(
+        val table: FieldRefIr,
+        val index: FieldRefIr? = null,
+        val atEnd: List<StatementIr> = emptyList(),
+        val whenBranches: List<WhenBranchIr> = emptyList(),
+    ) : StatementIr
     data class If(
         val condition: ExprIr,
         val thenBranch: List<StatementIr>,
@@ -186,4 +260,5 @@ data class CobolProgramIr(
     val usingParams: List<String> = emptyList(),
     val paragraphs: List<ParagraphIr>,
     val mutableConditions: Set<List<String>> = emptySet(),
+    val indices: List<String> = emptyList(),
 )

@@ -2,6 +2,9 @@ package kobalt26.transpiler.ir
 
 class SymbolResolver(private val program: CobolProgramIr) {
     private val pathsByName = mutableMapOf<String, MutableList<List<String>>>()
+    private val occursPaths = mutableSetOf<List<String>>()
+    private val tableDefaultIndex = mutableMapOf<List<String>, String>()
+    private val allIndices = mutableListOf<String>()
     private val mutableConditions = mutableSetOf<List<String>>()
 
     init {
@@ -20,6 +23,18 @@ class SymbolResolver(private val program: CobolProgramIr) {
         if (item.isFiller) return
         val path = ancestors + item.name
         pathsByName.getOrPut(item.name) { mutableListOf() }.add(path)
+        if (item.occurs != null) {
+            occursPaths.add(path)
+            if (item.indexedBy.isNotEmpty()) {
+                tableDefaultIndex[path] = item.indexedBy.first()
+                for (idxName in item.indexedBy) {
+                    if (idxName !in allIndices) {
+                        allIndices.add(idxName)
+                    }
+                    pathsByName.getOrPut(idxName) { mutableListOf() }.add(listOf(idxName))
+                }
+            }
+        }
         for (child in item.children) {
             // Level-88 conditions live in the same enclosing group as their parent field
             val childAncestors = if (child.isCondition) ancestors else path
@@ -38,6 +53,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
             fileSelects = resolvedSelects,
             paragraphs = resolvedParagraphs,
             mutableConditions = mutableConditions.toSet(),
+            indices = allIndices.toList(),
         )
     }
 
@@ -56,9 +72,21 @@ class SymbolResolver(private val program: CobolProgramIr) {
                 "Ambiguous COBOL data item '${ref.name}': $matching"
             }
         }
+        val resolvedPath = matching.single()
+        val occursDepth = if (ref.subscript != null) {
+            (0 until resolvedPath.size).firstOrNull { d ->
+                resolvedPath.subList(0, d + 1) in occursPaths
+            } ?: resolvedPath.lastIndex
+        } else {
+            null
+        }
         return ref.copy(
             subscript = ref.subscript?.let(::resolveExpr),
-            resolvedPath = matching.single(),
+            refMod = ref.refMod?.let { rm ->
+                rm.copy(start = resolveExpr(rm.start), length = rm.length?.let(::resolveExpr))
+            },
+            resolvedPath = resolvedPath,
+            occursDepth = occursDepth,
         )
     }
 
@@ -132,6 +160,75 @@ class SymbolResolver(private val program: CobolProgramIr) {
             val resolved = resolveRef(stmt.target)
             mutableConditions.add(resolved.resolvedPath)
             stmt.copy(target = resolved)
+        }
+        is StatementIr.SetIndex -> stmt.copy(
+            index = resolveRef(stmt.index),
+            value = resolveExpr(stmt.value),
+        )
+        is StatementIr.StringStmt -> stmt.copy(
+            parts = stmt.parts.map { p ->
+                p.copy(value = resolveExpr(p.value), delimitedBy = p.delimitedBy?.let(::resolveExpr))
+            },
+            into = resolveRef(stmt.into),
+            pointer = stmt.pointer?.let(::resolveRef),
+            onOverflow = stmt.onOverflow.map(::resolveStatement),
+            notOnOverflow = stmt.notOnOverflow.map(::resolveStatement),
+        )
+        is StatementIr.UnstringStmt -> stmt.copy(
+            source = resolveExpr(stmt.source),
+            delimiters = stmt.delimiters.map { d -> d.copy(value = resolveExpr(d.value)) },
+            into = stmt.into.map(::resolveRef),
+            pointer = stmt.pointer?.let(::resolveRef),
+            tallying = stmt.tallying?.let(::resolveRef),
+            onOverflow = stmt.onOverflow.map(::resolveStatement),
+            notOnOverflow = stmt.notOnOverflow.map(::resolveStatement),
+        )
+        is StatementIr.InspectStmt -> stmt.copy(
+            target = resolveRef(stmt.target),
+            tallying = stmt.tallying.map { t ->
+                t.copy(
+                    counter = resolveRef(t.counter),
+                    pattern = t.pattern?.let(::resolveExpr),
+                    before = t.before?.let(::resolveExpr),
+                    after = t.after?.let(::resolveExpr),
+                )
+            },
+            replacing = stmt.replacing.map { r ->
+                r.copy(
+                    pattern = r.pattern?.let(::resolveExpr),
+                    by = resolveExpr(r.by),
+                    before = r.before?.let(::resolveExpr),
+                    after = r.after?.let(::resolveExpr),
+                )
+            },
+            converting = stmt.converting?.let { c ->
+                c.copy(
+                    from = resolveExpr(c.from),
+                    to = resolveExpr(c.to),
+                    before = c.before?.let(::resolveExpr),
+                    after = c.after?.let(::resolveExpr),
+                )
+            },
+        )
+        is StatementIr.Search -> {
+            val resolvedTable = resolveRef(stmt.table)
+            val resolvedIndex = if (stmt.index != null) {
+                resolveRef(stmt.index)
+            } else {
+                val defaultIdxName = tableDefaultIndex[resolvedTable.resolvedPath]
+                    ?: throw IllegalArgumentException(
+                        "SEARCH table '${stmt.table.name}' has no INDEXED BY index"
+                    )
+                FieldRefIr(name = defaultIdxName, resolvedPath = listOf(defaultIdxName))
+            }
+            stmt.copy(
+                table = resolvedTable,
+                index = resolvedIndex,
+                atEnd = stmt.atEnd.map(::resolveStatement),
+                whenBranches = stmt.whenBranches.map { b ->
+                    b.copy(match = resolveExpr(b.match), body = b.body.map(::resolveStatement))
+                },
+            )
         }
         is StatementIr.If -> stmt.copy(
             condition = resolveExpr(stmt.condition),

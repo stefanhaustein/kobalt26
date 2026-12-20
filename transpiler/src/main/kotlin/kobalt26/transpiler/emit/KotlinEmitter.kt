@@ -68,6 +68,10 @@ class KotlinEmitter(
         for (item in program.linkageItems) {
             emitDataItem(item, emptyList(), program.mutableConditions, indent = 1, isLinkage = true)
         }
+        for (idxName in program.indices) {
+            val idxProp = IdentifierMapper.toKotlinIdentifier(idxName)
+            line("    val $idxProp by cobolIndex()")
+        }
         if (program.usingParams.isNotEmpty()) {
             val refs = program.usingParams.joinToString(", ") {
                 IdentifierMapper.toKotlinIdentifier(it)
@@ -110,6 +114,9 @@ class KotlinEmitter(
             line("import kobalt26.runtime.io.CobolFileSystem")
             line("import kobalt26.runtime.io.FileOrganization")
             line("import kobalt26.runtime.io.LocalCobolFileSystem")
+            line("import kobalt26.runtime.ops.InspectMode")
+            line("import kobalt26.runtime.ops.StringPart")
+            line("import kobalt26.runtime.ops.UnstringDelimiter")
             line("import kobalt26.runtime.proc.CobolProgram")
         }
         line("import java.math.BigDecimal")
@@ -333,6 +340,114 @@ class KotlinEmitter(
             is StatementIr.SetTrue -> {
                 line("$pad${renderFieldRef(stmt.target)} = true")
             }
+            is StatementIr.SetIndex -> {
+                val idx = renderFieldRef(stmt.index)
+                val v = renderExpr(stmt.value)
+                when (stmt.mode) {
+                    "TO" -> line("${pad}setIndex($idx, to = $v)")
+                    "UP" -> line("${pad}setIndexUp($idx, by = $v)")
+                    "DOWN" -> line("${pad}setIndexDown($idx, by = $v)")
+                }
+            }
+            is StatementIr.StringStmt -> {
+                line("${pad}string(")
+                for (p in stmt.parts) {
+                    val delim = p.delimitedBy?.let { ", delimitedBy = ${renderExpr(it)}" } ?: ""
+                    line("$pad    StringPart(${renderExpr(p.value)}$delim),")
+                }
+                line("$pad    into = ${renderFieldRef(stmt.into)},")
+                stmt.pointer?.let { line("$pad    pointer = ${renderFieldRef(it)},") }
+                if (stmt.onOverflow.isNotEmpty()) {
+                    line("$pad    onOverflow = {")
+                    for (s in stmt.onOverflow) emitStatement(s, indent + 2)
+                    line("$pad    },")
+                }
+                if (stmt.notOnOverflow.isNotEmpty()) {
+                    line("$pad    notOnOverflow = {")
+                    for (s in stmt.notOnOverflow) emitStatement(s, indent + 2)
+                    line("$pad    },")
+                }
+                line("$pad)")
+            }
+            is StatementIr.UnstringStmt -> {
+                line("${pad}unstring(")
+                line("$pad    source = ${renderExpr(stmt.source)},")
+                if (stmt.delimiters.isNotEmpty()) {
+                    val delims = stmt.delimiters.joinToString(", ") { d ->
+                        val allPart = if (d.all) ", all = true" else ""
+                        "UnstringDelimiter(${renderExpr(d.value)}$allPart)"
+                    }
+                    line("$pad    delimiters = listOf($delims),")
+                }
+                val intoList = stmt.into.joinToString(", ") { renderFieldRef(it) }
+                line("$pad    into = listOf($intoList),")
+                stmt.pointer?.let { line("$pad    pointer = ${renderFieldRef(it)},") }
+                stmt.tallying?.let { line("$pad    tallying = ${renderFieldRef(it)},") }
+                if (stmt.onOverflow.isNotEmpty()) {
+                    line("$pad    onOverflow = {")
+                    for (s in stmt.onOverflow) emitStatement(s, indent + 2)
+                    line("$pad    },")
+                }
+                if (stmt.notOnOverflow.isNotEmpty()) {
+                    line("$pad    notOnOverflow = {")
+                    for (s in stmt.notOnOverflow) emitStatement(s, indent + 2)
+                    line("$pad    },")
+                }
+                line("$pad)")
+            }
+            is StatementIr.InspectStmt -> {
+                val target = renderFieldRef(stmt.target)
+                for (t in stmt.tallying) {
+                    val parts = buildList {
+                        add(target)
+                        add("counter = ${renderFieldRef(t.counter)}")
+                        add("mode = InspectMode.${t.mode}")
+                        t.pattern?.let { add("pattern = ${renderExpr(it)}") }
+                        t.before?.let { add("before = ${renderExpr(it)}") }
+                        t.after?.let { add("after = ${renderExpr(it)}") }
+                    }
+                    line("${pad}inspectTallying(${parts.joinToString(", ")})")
+                }
+                for (r in stmt.replacing) {
+                    val parts = buildList {
+                        add(target)
+                        add("mode = InspectMode.${r.mode}")
+                        r.pattern?.let { add("pattern = ${renderExpr(it)}") }
+                        add("by = ${renderExpr(r.by)}")
+                        r.before?.let { add("before = ${renderExpr(it)}") }
+                        r.after?.let { add("after = ${renderExpr(it)}") }
+                    }
+                    line("${pad}inspectReplacing(${parts.joinToString(", ")})")
+                }
+                stmt.converting?.let { c ->
+                    val parts = buildList {
+                        add(target)
+                        add("from = ${renderExpr(c.from)}")
+                        add("to = ${renderExpr(c.to)}")
+                        c.before?.let { add("before = ${renderExpr(it)}") }
+                        c.after?.let { add("after = ${renderExpr(it)}") }
+                    }
+                    line("${pad}inspectConverting(${parts.joinToString(", ")})")
+                }
+            }
+            is StatementIr.Search -> {
+                line("${pad}search(")
+                line("$pad    table = ${renderFieldRef(stmt.table)},")
+                line("$pad    index = ${renderFieldRef(requireNotNull(stmt.index))},")
+                if (stmt.atEnd.isNotEmpty()) {
+                    line("$pad    atEnd = {")
+                    for (s in stmt.atEnd) emitStatement(s, indent + 2)
+                    line("$pad    },")
+                }
+                line("$pad    whenBranches = listOf(")
+                for (b in stmt.whenBranches) {
+                    line("$pad        ({ ${renderExpr(b.match)} } to {")
+                    for (s in b.body) emitStatement(s, indent + 3)
+                    line("$pad        }),")
+                }
+                line("$pad    ),")
+                line("$pad)")
+            }
             is StatementIr.If -> {
                 line("${pad}if (${renderExpr(stmt.condition)}) {")
                 for (s in stmt.thenBranch) emitStatement(s, indent + 1)
@@ -521,11 +636,18 @@ class KotlinEmitter(
 
     private fun renderFieldRef(ref: FieldRefIr): String {
         val path = if (ref.resolvedPath.isNotEmpty()) ref.resolvedPath else listOf(ref.name)
-        val base = path.joinToString(".") { IdentifierMapper.toKotlinIdentifier(it) }
-        return if (ref.subscript != null) {
-            "$base[${renderExpr(ref.subscript)}]"
+        val subExpr = ref.subscript?.let(::renderExpr)
+        val occursDepth = ref.occursDepth ?: (path.lastIndex)
+        val base = path.mapIndexed { i, seg ->
+            val id = IdentifierMapper.toKotlinIdentifier(seg)
+            if (subExpr != null && i == occursDepth) "$id[$subExpr]" else id
+        }.joinToString(".")
+        val rm = ref.refMod ?: return base
+        val start = renderExpr(rm.start)
+        return if (rm.length != null) {
+            "$base.slice($start, ${renderExpr(rm.length)})"
         } else {
-            base
+            "$base.slice($start)"
         }
     }
 

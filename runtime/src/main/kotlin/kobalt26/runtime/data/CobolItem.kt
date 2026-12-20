@@ -70,4 +70,26 @@ abstract class CobolItem {
         ensureBound()
         return encoding.decode(buffer, absoluteOffset, byteLength)
     }
+
+    fun slice(start: Int, length: Int? = null): CobolField {
+        ensureBound()
+        require(start >= 1 && start <= byteLength) {
+            "Reference modification start $start out of bounds 1..$byteLength for '$cobolName'"
+        }
+        val sliceLen = length ?: (byteLength - start + 1)
+        require(sliceLen >= 1 && start - 1 + sliceLen <= byteLength) {
+            "Reference modification ($start:$sliceLen) exceeds length $byteLength for '$cobolName'"
+        }
+        val view = CobolField(PicSpec.parse("X($sliceLen)"))
+        view.cobolName = "$cobolName($start:$sliceLen)"
+        view.bindTo(buffer, absoluteOffset + (start - 1), encoding)
+        return view
+    }
+
+    fun slice(start: CobolField, length: Int? = null): CobolField = slice(start.intValue(), length)
+
+    fun slice(start: Int, length: CobolField): CobolField = slice(start, length.intValue())
+
+    fun slice(start: CobolField, length: CobolField): CobolField =
+        slice(start.intValue(), length.intValue())
 }

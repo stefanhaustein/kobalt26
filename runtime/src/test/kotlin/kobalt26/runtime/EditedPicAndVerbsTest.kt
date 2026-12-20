@@ -88,7 +88,7 @@ class EditedPicAndVerbsTest {
             }
 
             fun MAIN() {
-                divideBy(A, by = B, giving = Q, remainder = R)
+                divideBy(A, by = B, giving = Q, remainder = { R })
                 display("Q=", Q, " R=", R)
                 divideBy(A, by = 0, giving = Q, onSizeError = { move("Y", to = DIV_ERR) })
                 display("Q2=", Q, " ERR=", DIV_ERR)
@@ -202,5 +202,56 @@ class EditedPicAndVerbsTest {
 
         AllAndRemProg().run()
         assertEquals("Q=16 R=04 A=ABCABCAB EQ=true G=XYXY\n", out.toString())
+    }
+
+    @Test
+    fun deEditingMoveAndLazyPerformVarying() {
+        val out = StringBuilder()
+
+        class TblGroup : CobolGroup() {
+            val VALS by occurs(5, "999", value = 0)
+        }
+
+        class DeEditAndVaryProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val ED1 by pic("\$(4)9.99CR")
+            val NUM1 by pic("S9(4)V99")
+            val ED2 by pic("--9B.99B99/99")
+            val NUM2 by pic("S99V9(6)")
+            val TBL by group(::TblGroup)
+            val S1 by pic("9", value = 1)
+            val STEP by pic("99", value = 10)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+                paragraph(::BODY)
+            }
+
+            fun MAIN() {
+                move(BigDecimal("-123.45"), to = ED1)
+                move(ED1, to = NUM1)
+                move(BigDecimal("-42.9876"), to = ED2)
+                move(ED2, to = NUM2)
+                performVarying(
+                    ::BODY,
+                    variable = { TBL.VALS[S1] },
+                    from = { 10 },
+                    by = { STEP },
+                    until = { TBL.VALS[S1] > 30 },
+                )
+                display(
+                    NUM1.decimal(), "|", NUM2.decimal(), "|",
+                    S1.intValue(), "|", TBL.VALS[S1].intValue(),
+                )
+                stopRun()
+            }
+
+            fun BODY() {
+                add(1, to = S1)
+                multiply(2, by = STEP)
+            }
+        }
+
+        DeEditAndVaryProg().run()
+        assertEquals("-123.45|-42.987600|3|40\n", out.toString())
     }
 }

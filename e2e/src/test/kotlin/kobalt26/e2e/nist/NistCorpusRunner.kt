@@ -87,7 +87,10 @@ object NistCorpusRunner {
             Files.createDirectories(progClasses)
             val compileErrs = compileKotlin(ktFile, progClasses, runtimeCp)
             if (compileErrs.isNotEmpty()) {
-                val key = compileErrs.first().take(95)
+                if (programs.size == 1) {
+                    compileErrs.forEach { println("  COMPILE ERROR: $it") }
+                }
+                val key = compileErrs.first().substringAfter(": ").take(95)
                 compileErrors.getOrPut(key) { mutableListOf() }.add(name)
                 continue
             }
@@ -181,7 +184,8 @@ object NistCorpusRunner {
             ) {
                 if (severity.isError) {
                     val clean = message.lineSequence().first().trim()
-                    errors.add(clean)
+                    val loc = location?.let { "L${it.line}: " } ?: ""
+                    errors.add("$loc$clean")
                 }
             }
         }

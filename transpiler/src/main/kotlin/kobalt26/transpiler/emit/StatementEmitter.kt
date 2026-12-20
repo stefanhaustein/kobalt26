@@ -33,8 +33,14 @@ internal class StatementEmitter(
         when (stmt) {
             is StatementIr.Move -> {
                 val src = renderExpr(stmt.source)
-                for (target in stmt.targets) {
-                    line("${pad}move($src, to = ${renderFieldRef(target)})")
+                val rawLit = (stmt.source as? ExprIr.NumberLit)?.text
+                stmt.targets.forEachIndexed { idx, target ->
+                    val srcArg = if (idx in stmt.rawLiteralTargets && rawLit != null) {
+                        "\"$rawLit\""
+                    } else {
+                        src
+                    }
+                    line("${pad}move($srcArg, to = ${renderFieldRef(target)})")
                 }
             }
             is StatementIr.MoveCorresponding -> {
@@ -427,10 +433,7 @@ internal class StatementEmitter(
                     add("$secondParam = ${renderExpr(secExpr)}")
                     add("giving = ${renderFieldRef(g.ref)}")
                     if (stmt.remainder != null) {
-                        val remCode = renderFieldRef(stmt.remainder)
-                        val needsLazy = stmt.remainder.subscripts.isNotEmpty()
-                            || stmt.remainder.refMod != null
-                        add(if (needsLazy) "remainder = { $remCode }" else "remainder = $remCode")
+                        add("remainder = { ${renderFieldRef(stmt.remainder)} }")
                     }
                 }
                 emitCallWithSizeError(
@@ -652,11 +655,12 @@ internal class StatementEmitter(
         when {
             stmt.varying.size == 1 -> {
                 val v = stmt.varying.single()
+                val lazy = needsLazyVarying(v)
                 line("${pad}performVarying(")
                 line("$pad    $target$thruPart,")
-                line("$pad    variable = ${renderFieldRef(v.variable)},")
-                line("$pad    from = ${renderExpr(v.from)},")
-                line("$pad    by = ${renderExpr(v.by)},")
+                line("$pad    variable = ${wrapIfLazy(renderFieldRef(v.variable), lazy)},")
+                line("$pad    from = ${wrapIfLazy(renderExpr(v.from), lazy)},")
+                line("$pad    by = ${wrapIfLazy(renderExpr(v.by), lazy)},")
                 if (stmt.testAfter) line("$pad    testAfter = true,")
                 line("$pad    until = { ${renderExpr(v.until)} },")
                 line("$pad)")
@@ -685,10 +689,11 @@ internal class StatementEmitter(
         when {
             stmt.varying.size == 1 -> {
                 val v = stmt.varying.single()
+                val lazy = needsLazyVarying(v)
                 line("${pad}performVarying(")
-                line("$pad    variable = ${renderFieldRef(v.variable)},")
-                line("$pad    from = ${renderExpr(v.from)},")
-                line("$pad    by = ${renderExpr(v.by)},")
+                line("$pad    variable = ${wrapIfLazy(renderFieldRef(v.variable), lazy)},")
+                line("$pad    from = ${wrapIfLazy(renderExpr(v.from), lazy)},")
+                line("$pad    by = ${wrapIfLazy(renderExpr(v.by), lazy)},")
                 if (stmt.testAfter) line("$pad    testAfter = true,")
                 line("$pad    until = { ${renderExpr(v.until)} },")
                 line("$pad) {")
@@ -720,12 +725,26 @@ internal class StatementEmitter(
         }
     }
 
+    private fun needsLazyVarying(v: VaryingIr): Boolean =
+        v.variable.subscripts.isNotEmpty() || v.variable.refMod != null
+            || hasDynamicRef(v.from) || hasDynamicRef(v.by)
+
+    private fun hasDynamicRef(expr: ExprIr): Boolean = when (expr) {
+        is ExprIr.Ref -> expr.ref.subscripts.isNotEmpty() || expr.ref.refMod != null
+        is ExprIr.Unary -> hasDynamicRef(expr.operand)
+        is ExprIr.Binary -> hasDynamicRef(expr.left) || hasDynamicRef(expr.right)
+        else -> false
+    }
+
+    private fun wrapIfLazy(code: String, lazy: Boolean): String = if (lazy) "{ $code }" else code
+
     private fun emitVaryingClauses(clauses: List<VaryingIr>, pad: String) {
         line("$pad    clauses = listOf(")
         for (v in clauses) {
-            val vRef = renderFieldRef(v.variable)
-            val vFrom = renderExpr(v.from)
-            val vBy = renderExpr(v.by)
+            val lazy = needsLazyVarying(v)
+            val vRef = wrapIfLazy(renderFieldRef(v.variable), lazy)
+            val vFrom = wrapIfLazy(renderExpr(v.from), lazy)
+            val vBy = wrapIfLazy(renderExpr(v.by), lazy)
             val vUntil = renderExpr(v.until)
             val clause = "varying($vRef, from = $vFrom, by = $vBy, until = { $vUntil }),"
             line("$pad        $clause")
@@ -886,12 +905,17 @@ internal class StatementEmitter(
             else -> error("Unsupported unary operator '${expr.op}'")
         }
         is ExprIr.Binary -> when (expr.op) {
-            "=" -> "${renderExpr(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
-            "<>" -> "!${renderExpr(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
+            "=" -> "${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
+            "<>" -> "!${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
             "AND" -> "(${renderExpr(expr.left)} && ${renderExpr(expr.right)})"
             "OR" -> "(${renderExpr(expr.left)} || ${renderExpr(expr.right)})"
             else -> "${renderExpr(expr.left)} ${expr.op} ${renderExpr(expr.right)}"
         }
+    }
+
+    private fun renderReceiver(expr: ExprIr): String {
+        val rendered = renderExpr(expr)
+        return if (expr is ExprIr.Binary || expr is ExprIr.Unary) "($rendered)" else rendered
     }
 }
 

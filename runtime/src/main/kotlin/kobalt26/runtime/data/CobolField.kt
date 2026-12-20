@@ -8,7 +8,7 @@ import java.math.RoundingMode
 class CobolField(
     val pic: PicSpec,
     internal val initialValue: Any? = null,
-) : CobolItem() {
+) : CobolItem(), CobolVaryingTarget {
 
     override val byteLength: Int = pic.byteLength
 

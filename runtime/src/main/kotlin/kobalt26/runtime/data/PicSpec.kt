@@ -261,6 +261,84 @@ data class PicSpec(
         return String(out)
     }
 
+    fun parseEdited(text: String): BigDecimal {
+        require(category == PicCategory.NUMERIC_EDITED) { "PIC '$raw' is not numeric-edited" }
+        val intDigits = StringBuilder()
+        val fracDigits = StringBuilder()
+        var inFraction = false
+        var negative = false
+        var pos = 0
+
+        for (tok in editTokens) {
+            when (tok.kind) {
+                EditTokenKind.IMPLIED_V -> {
+                    inFraction = true
+                }
+                EditTokenKind.DECIMAL_POINT -> {
+                    inFraction = true
+                    pos++
+                }
+                EditTokenKind.DIGIT_9,
+                EditTokenKind.DIGIT_Z,
+                EditTokenKind.DIGIT_STAR,
+                EditTokenKind.FLOAT_DIGIT,
+                -> {
+                    val ch = text.getOrNull(pos++) ?: ' '
+                    if (ch == '-' && (floatingChar == '-' || floatingChar == '+')) {
+                        negative = true
+                    } else if (ch.isDigit()) {
+                        (if (inFraction) fracDigits else intDigits).append(ch)
+                    } else if (inFraction) {
+                        fracDigits.append('0')
+                    }
+                }
+                EditTokenKind.FLOAT_LEAD -> {
+                    val ch = text.getOrNull(pos++) ?: ' '
+                    if (ch == '-' && (floatingChar == '-' || floatingChar == '+')) {
+                        negative = true
+                    }
+                }
+                EditTokenKind.FIXED_PLUS, EditTokenKind.FIXED_MINUS -> {
+                    val ch = text.getOrNull(pos++) ?: ' '
+                    if (ch == '-') negative = true
+                }
+                EditTokenKind.CR -> {
+                    val two = text.substring(
+                        minOf(pos, text.length),
+                        minOf(pos + 2, text.length),
+                    )
+                    if (two.equals("CR", ignoreCase = true)) negative = true
+                    pos += 2
+                }
+                EditTokenKind.DB -> {
+                    val two = text.substring(
+                        minOf(pos, text.length),
+                        minOf(pos + 2, text.length),
+                    )
+                    if (two.equals("DB", ignoreCase = true)) negative = true
+                    pos += 2
+                }
+                EditTokenKind.COMMA,
+                EditTokenKind.SLASH,
+                EditTokenKind.SPACE_B,
+                EditTokenKind.ZERO_INSERT,
+                EditTokenKind.FIXED_CURRENCY,
+                -> {
+                    pos++
+                }
+            }
+        }
+        val intPart = intDigits.toString().ifEmpty { "0" }
+        val rawNum = if (fracDigits.isEmpty()) intPart else "$intPart.$fracDigits"
+        val dec = BigDecimal(rawNum)
+        val scaled = if (decimalScale != fractionalDigits) {
+            dec.scaleByPowerOfTen(fractionalDigits - decimalScale)
+        } else {
+            dec
+        }
+        return if (negative && scaled.signum() != 0) scaled.negate() else scaled
+    }
+
     companion object {
         private val EDIT_SYMBOLS = setOf('Z', '*', ',', '.', '/', 'B', '0', '$', '+', '-')
 

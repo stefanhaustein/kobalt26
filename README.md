@@ -96,8 +96,8 @@ a property name at runtime, and migrated identifiers remain easy to spot during 
   value, and blankWhenZero, covering alphanumeric, numeric, binary/packed, and edited pictures with
   one API.
 - **Program scope**: 01-level items and paragraph methods live directly on the CobolProgram
-  subclass. `paragraph(::fn, name = ...)` provides a name escape hatch if needed, and COBOL
-  sections can use nested section classes for scoped paragraph names.
+  subclass. Duplicate paragraph names across sections are disambiguated by suffixing the Kotlin
+  method name and passing the COBOL name via `paragraph(::fn, name = ...)`.
 
 ```cobol
        01  TX-RECORD.
@@ -161,20 +161,22 @@ verified against `cobc -std=ibm`.
 
 - **Data division** (runtime): CobolGroup backed by a contiguous byte array, `pic("...")` covering
   X, A, 9, S9, V, P, COMP-3, COMP, numeric-edited and alphanumeric-edited masks, BLANK WHEN ZERO,
-  REDEFINES, level-88 conditions (cond88 supporting SET ... TO TRUE and value ranges), fixed-size
-  1-based multi-dimensional OCCURS with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE
-  SECTION, and CobolEncoding for both EBCDIC and ASCII.
+  REDEFINES, FILLER groups, elementary and group-level 88 conditions (cond88 supporting SET ... TO
+  TRUE, value ranges, and ALL literals), fixed-size 1-based multi-dimensional OCCURS with INDEXED BY
+  (CobolIndex), shared copybook classes, LINKAGE SECTION, and CobolEncoding for both EBCDIC and
+  ASCII.
 
 - **Control flow** (runtime): Ordered paragraph methods registered via `registerProcedure()`
   (chunked automatically for large programs) with implicit fall-through, PERFORM, PERFORM ... THRU,
-  PERFORM ... TIMES/UNTIL/VARYING (including inline PERFORM), GO TO, CALL ... USING (by reference,
-  with persistent WORKING-STORAGE), GOBACK, and STOP RUN.
+  PERFORM ... TIMES/UNTIL/VARYING (including WITH TEST BEFORE/AFTER, multi-clause VARYING ... AFTER,
+  and inline PERFORM), GO TO, GO TO ... DEPENDING ON, NEXT SENTENCE, CONTINUE, CALL ... USING (by
+  reference, with persistent WORKING-STORAGE), GOBACK, and STOP RUN.
 
-- **Operations** (runtime): MOVE (elementary and group), INITIALIZE, ADD, SUBTRACT, MULTIPLY,
-  DIVIDE (GIVING, REMAINDER, multi-operand/multi-target, ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR),
-  COMPUTE, reference modification (slice), STRING, UNSTRING, INSPECT (TALLYING/REPLACING/
-  CONVERTING), SEARCH, encoding-aware comparisons, IF/ELSE, EVALUATE (via Kotlin when), and
-  DISPLAY.
+- **Operations** (runtime): MOVE (elementary, group, and CORRESPONDING), INITIALIZE, ADD, SUBTRACT,
+  MULTIPLY, DIVIDE (CORRESPONDING for ADD/SUBTRACT, GIVING, REMAINDER, multi-operand/multi-target,
+  ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR), COMPUTE, reference modification (slice), STRING,
+  UNSTRING, INSPECT (TALLYING/REPLACING/CONVERTING), SEARCH (including VARYING), encoding-aware
+  comparisons, IF/ELSE, EVALUATE (via Kotlin when), and DISPLAY.
 
 - **Sequential file I/O** (runtime): CobolFileSystem (LocalCobolFileSystem and
   InMemoryCobolFileSystem), SEQUENTIAL (fixed-length records) and LINE SEQUENTIAL files, multiple
@@ -194,9 +196,25 @@ verified against `cobc -std=ibm`.
 
 - Indexed/relative file I/O (VSAM KSDS/RRDS, REWRITE/DELETE/START)
 - Host subsystems (EXEC SQL, EXEC CICS, EXEC DLI, JCL)
-- Additional verbs and clauses (SORT/MERGE, SEARCH ALL, CORRESPONDING, OCCURS DEPENDING ON,
-  level-66 RENAMES, intrinsic functions, ACCEPT)
+- Additional verbs and clauses (SORT/MERGE, SEARCH ALL, OCCURS DEPENDING ON, level-66 RENAMES,
+  intrinsic functions, ACCEPT)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
+
+### NIST CCVS85 Diagnostic Snapshot
+
+The opt-in NIST COBOL-85 runner exercises the `NC` (nucleus) module from `newcob.val` as a
+diagnostic benchmark rather than a gated test suite. Current funnel numbers:
+
+| Stage | Count |
+|---|---|
+| Extracted NC programs | 95 |
+| Transpiled to Kotlin | 66 / 95 |
+| Compiled with kotlinc | 66 / 66 |
+| Executed to completion | 66 / 66 |
+| Passed with 0 `FAIL*` lines | 46 / 66 |
+
+The remaining gaps are mainly out-of-scope or unimplemented COBOL features (such as ACCEPT, ALTER,
+level-66 RENAMES, SIGN SEPARATE, and a handful of edited-picture and arithmetic edge cases).
 
 ## Running Tests
 

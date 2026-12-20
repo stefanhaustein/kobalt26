@@ -290,7 +290,10 @@ class KotlinEmitter(
             }
             line("${pad}val $propName by $delegate")
             for (cond in item.children.filter { it.isCondition }) {
-                emitCondition88(cond, propName, ancestors, mutableConditions, indent)
+                emitCondition88(
+                    cond, propName, ancestors, mutableConditions, indent,
+                    isTableTarget = item.occurs != null,
+                )
             }
         } else {
             val args = buildPicArgs(
@@ -315,7 +318,10 @@ class KotlinEmitter(
             }
             line("${pad}val $propName by $delegate")
             for (cond in item.children.filter { it.isCondition }) {
-                emitCondition88(cond, propName, ancestors, mutableConditions, indent)
+                emitCondition88(
+                    cond, propName, ancestors, mutableConditions, indent,
+                    isTableTarget = item.occurs != null,
+                )
             }
         }
     }
@@ -326,19 +332,36 @@ class KotlinEmitter(
         ancestors: List<String>,
         mutableConditions: Set<List<String>>,
         indent: Int,
+        isTableTarget: Boolean = false,
     ) {
         val pad = "    ".repeat(indent)
-        val condName = IdentifierMapper.toKotlinIdentifier(cond.name)
-        val condPath = ancestors + cond.name
-        val kw = if (condPath in mutableConditions) "var" else "val"
+        val emitName = cond.kotlinName
+        val condName = IdentifierMapper.toKotlinIdentifier(emitName)
+        val condPath = ancestors + emitName
+        val kw = if (!isTableTarget && condPath in mutableConditions) "var" else "val"
         val entries = (cond.value as? ValueSpecIr.ConditionValues)?.entries.orEmpty()
         val renderedEntries = entries.joinToString(", ") { entry ->
             when (entry) {
                 is ConditionEntryIr.Single -> renderValue(entry.value)
-                is ConditionEntryIr.Range -> "${renderValue(entry.from)}..${renderValue(entry.to)}"
+                is ConditionEntryIr.Range -> renderConditionRange(entry.from, entry.to)
             }
         }
         line("$pad$kw $condName by cond88($parentProp, $renderedEntries)")
+    }
+
+    private fun renderConditionRange(from: ValueSpecIr, to: ValueSpecIr): String {
+        if (from is ValueSpecIr.NumberLiteral && to is ValueSpecIr.NumberLiteral) {
+            val f = stmtEmitter.renderNumberLiteral(from.text)
+            val t = stmtEmitter.renderNumberLiteral(to.text)
+            if (f.startsWith("BigDecimal(") == t.startsWith("BigDecimal(")) {
+                return "$f..$t"
+            }
+        }
+        if (from is ValueSpecIr.StringLiteral && to is ValueSpecIr.StringLiteral) {
+            return "${renderValue(from)}..${renderValue(to)}"
+        }
+        useImport("kobalt26.runtime.data.thru")
+        return "thru(${renderValue(from)}, ${renderValue(to)})"
     }
 
     private fun buildPicArgs(

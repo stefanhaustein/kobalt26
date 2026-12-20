@@ -7,6 +7,7 @@ import kobalt26.runtime.data.HIGH_VALUES
 import kobalt26.runtime.data.LOW_VALUES
 import kobalt26.runtime.data.SPACES
 import kobalt26.runtime.data.allOf
+import kobalt26.runtime.data.thru
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -210,6 +211,7 @@ class EncodingAndDataTest {
             var IS_TARGET by cond88(CODE, "AB12")
             val IN_RANGE by cond88(CODE, "AA00".."AC99")
             val ALL_X by cond88(CODE, allOf("X"))
+            val UP_TO_Z by cond88(CODE, thru(LOW_VALUES, "ZZZZ"))
         }
 
         val w = Wrapper()
@@ -217,6 +219,7 @@ class EncodingAndDataTest {
         assertTrue(w.IS_TARGET)
         assertTrue(w.IN_RANGE)
         assertFalse(w.ALL_X)
+        assertTrue(w.UP_TO_Z)
 
         w.CODE.PREFIX.assignString("ZZ")
         assertFalse(w.IS_TARGET)
@@ -226,5 +229,25 @@ class EncodingAndDataTest {
         assertTrue(w.IS_TARGET)
         assertEquals("AB", w.CODE.PREFIX.stringValue())
         assertEquals("12", w.CODE.NUM.stringValue())
+    }
+
+    @Test
+    fun tableLevelCondition88() {
+        class TableHolder : CobolGroup() {
+            val CELLS by occurs(3, "X")
+            val IS_OK by cond88(CELLS, "Y")
+            val IDX by cobolIndex()
+        }
+
+        val holder = TableHolder()
+        holder.bind()
+        assertFalse(holder.IS_OK[1])
+        holder.IS_OK[2] = true
+        assertFalse(holder.IS_OK[1])
+        assertTrue(holder.IS_OK[2])
+        assertEquals("Y", holder.CELLS[2].stringValue())
+
+        holder.IDX.value = 2
+        assertTrue(holder.IS_OK[holder.IDX])
     }
 }

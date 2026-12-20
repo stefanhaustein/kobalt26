@@ -7,6 +7,8 @@ import kobalt26.runtime.data.CobolGroup
 import kobalt26.runtime.data.CobolIndex
 import kobalt26.runtime.data.CobolItem
 import kobalt26.runtime.data.CobolTable
+import kobalt26.runtime.data.CobolTableCondition
+import kobalt26.runtime.data.CobolVaryingTarget
 import kobalt26.runtime.data.FigurativeConstant
 import kobalt26.runtime.data.PicCategory
 import kobalt26.runtime.data.PicSpec
@@ -165,6 +167,16 @@ abstract class CobolProgram(
         vararg values: Any,
         falseValue: Any? = null,
     ): CobolConditionDelegate = CobolConditionDelegate(
+        target = target,
+        matchers = values.map(::toConditionMatcher),
+        falseMatcher = falseValue?.let(::toConditionMatcher),
+    )
+
+    protected fun cond88(
+        target: CobolTable<*>,
+        vararg values: Any,
+        falseValue: Any? = null,
+    ): CobolTableCondition = CobolTableCondition(
         target = target,
         matchers = values.map(::toConditionMatcher),
         falseMatcher = falseValue?.let(::toConditionMatcher),
@@ -426,9 +438,9 @@ abstract class CobolProgram(
     }
 
     protected class VaryingClause internal constructor(
-        internal val variable: Any,
-        internal val from: Any,
-        internal val by: Any,
+        internal val variable: () -> CobolVaryingTarget,
+        internal val from: () -> Any,
+        internal val by: () -> Any,
         internal val until: () -> Boolean,
     )
 
@@ -437,12 +449,19 @@ abstract class CobolProgram(
         from: Any,
         by: Any,
         until: () -> Boolean,
-    ): VaryingClause = VaryingClause(variable, from, by, until)
+    ): VaryingClause = VaryingClause({ variable }, { from }, { by }, until)
 
     protected fun varying(
         variable: CobolIndex,
         from: Any,
         by: Any,
+        until: () -> Boolean,
+    ): VaryingClause = VaryingClause({ variable }, { from }, { by }, until)
+
+    protected fun varying(
+        variable: () -> CobolVaryingTarget,
+        from: () -> Any,
+        by: () -> Any,
         until: () -> Boolean,
     ): VaryingClause = VaryingClause(variable, from, by, until)
 
@@ -486,7 +505,8 @@ abstract class CobolProgram(
     ) {
         val start = resolveParagraph(target).index
         val end = resolveParagraph(thru).index
-        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter) {
+        val clause = VaryingClause({ variable }, { from }, { by }, until)
+        executePerformVarying(listOf(clause), testAfter) {
             executeRange(startIndex = start, thruIndex = end)
         }
     }
@@ -502,7 +522,25 @@ abstract class CobolProgram(
     ) {
         val start = resolveParagraph(target).index
         val end = resolveParagraph(thru).index
-        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter) {
+        val clause = VaryingClause({ variable }, { from }, { by }, until)
+        executePerformVarying(listOf(clause), testAfter) {
+            executeRange(startIndex = start, thruIndex = end)
+        }
+    }
+
+    protected fun performVarying(
+        target: KFunction0<Unit>,
+        thru: KFunction0<Unit> = target,
+        variable: () -> CobolVaryingTarget,
+        from: () -> Any,
+        by: () -> Any,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+    ) {
+        val start = resolveParagraph(target).index
+        val end = resolveParagraph(thru).index
+        val clause = VaryingClause(variable, from, by, until)
+        executePerformVarying(listOf(clause), testAfter) {
             executeRange(startIndex = start, thruIndex = end)
         }
     }
@@ -515,13 +553,26 @@ abstract class CobolProgram(
         until: () -> Boolean,
         body: () -> Unit,
     ) {
-        executePerformVarying(listOf(VaryingClause(variable, from, by, until)), testAfter, body)
+        val clause = VaryingClause({ variable }, { from }, { by }, until)
+        executePerformVarying(listOf(clause), testAfter, body)
     }
 
     protected fun performVarying(
         variable: CobolIndex,
         from: Any,
         by: Any,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+        body: () -> Unit,
+    ) {
+        val clause = VaryingClause({ variable }, { from }, { by }, until)
+        executePerformVarying(listOf(clause), testAfter, body)
+    }
+
+    protected fun performVarying(
+        variable: () -> CobolVaryingTarget,
+        from: () -> Any,
+        by: () -> Any,
         testAfter: Boolean = false,
         until: () -> Boolean,
         body: () -> Unit,
@@ -557,7 +608,7 @@ abstract class CobolProgram(
     ) {
         require(clauses.isNotEmpty()) { "PERFORM VARYING requires at least one clause" }
         for (c in clauses) {
-            initVarying(c.variable, c.from)
+            initVarying(c.variable(), c.from())
         }
         if (testAfter) {
             while (true) {
@@ -567,9 +618,9 @@ abstract class CobolProgram(
                     level--
                 }
                 if (level < 0) return
-                stepVarying(clauses[level].variable, clauses[level].by)
+                stepVarying(clauses[level].variable(), clauses[level].by())
                 for (i in (level + 1)..clauses.lastIndex) {
-                    initVarying(clauses[i].variable, clauses[i].from)
+                    initVarying(clauses[i].variable(), clauses[i].from())
                 }
             }
         } else {
@@ -578,21 +629,21 @@ abstract class CobolProgram(
                 if (clauses[level].until()) {
                     if (level == 0) return
                     level--
-                    stepVarying(clauses[level].variable, clauses[level].by)
+                    stepVarying(clauses[level].variable(), clauses[level].by())
                     for (i in (level + 1)..clauses.lastIndex) {
-                        initVarying(clauses[i].variable, clauses[i].from)
+                        initVarying(clauses[i].variable(), clauses[i].from())
                     }
                 } else if (level < clauses.lastIndex) {
                     level++
                 } else {
                     body()
-                    stepVarying(clauses[level].variable, clauses[level].by)
+                    stepVarying(clauses[level].variable(), clauses[level].by())
                 }
             }
         }
     }
 
-    private fun initVarying(variable: Any, from: Any) {
+    private fun initVarying(variable: CobolVaryingTarget, from: Any) {
         when (variable) {
             is CobolIndex -> variable.value = CobolIndexOps.asIndexInt(from)
             is CobolField -> when (from) {
@@ -602,11 +653,10 @@ abstract class CobolProgram(
                 is FigurativeConstant -> move(from, to = variable)
                 else -> throw IllegalArgumentException("Unsupported VARYING FROM value: $from")
             }
-            else -> throw IllegalArgumentException("Unsupported VARYING variable: $variable")
         }
     }
 
-    private fun stepVarying(variable: Any, by: Any) {
+    private fun stepVarying(variable: CobolVaryingTarget, by: Any) {
         when (variable) {
             is CobolIndex -> variable.value += CobolIndexOps.asIndexInt(by)
             is CobolField -> when (by) {
@@ -616,7 +666,6 @@ abstract class CobolProgram(
                 is FigurativeConstant -> add(by, to = variable)
                 else -> throw IllegalArgumentException("Unsupported VARYING BY value: $by")
             }
-            else -> throw IllegalArgumentException("Unsupported VARYING variable: $variable")
         }
     }
 
@@ -647,6 +696,11 @@ abstract class CobolProgram(
                     && (to.pic.category == PicCategory.NUMERIC
                     || to.pic.category == PicCategory.NUMERIC_EDITED) -> {
                     to.assignDecimal(source.decimal())
+                }
+                source.pic.category == PicCategory.NUMERIC_EDITED
+                    && (to.pic.category == PicCategory.NUMERIC
+                    || to.pic.category == PicCategory.NUMERIC_EDITED) -> {
+                    to.assignDecimal(source.pic.parseEdited(source.stringValue()))
                 }
                 to.pic.category == PicCategory.ALPHANUMERIC_EDITED -> {
                     val text = if (source.pic.category == PicCategory.NUMERIC) {
@@ -1006,25 +1060,7 @@ abstract class CobolProgram(
         divisor: Any,
         into: Any,
         giving: CobolField,
-        remainder: CobolField? = null,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) = CobolArithmetic.executeDivide(
-        CobolArithmetic.asDecimal(into),
-        CobolArithmetic.asDecimal(divisor),
-        giving,
-        remainder?.let { r -> { r } },
-        rounded,
-        onSizeError,
-        notOnSizeError,
-    )
-
-    protected fun divide(
-        divisor: Any,
-        into: Any,
-        giving: CobolField,
-        remainder: () -> CobolField,
+        remainder: (() -> CobolField)? = null,
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
@@ -1056,25 +1092,7 @@ abstract class CobolProgram(
         dividend: Any,
         by: Any,
         giving: CobolField,
-        remainder: CobolField? = null,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) = CobolArithmetic.executeDivide(
-        CobolArithmetic.asDecimal(dividend),
-        CobolArithmetic.asDecimal(by),
-        giving,
-        remainder?.let { r -> { r } },
-        rounded,
-        onSizeError,
-        notOnSizeError,
-    )
-
-    protected fun divideBy(
-        dividend: Any,
-        by: Any,
-        giving: CobolField,
-        remainder: () -> CobolField,
+        remainder: (() -> CobolField)? = null,
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
@@ -1299,10 +1317,20 @@ abstract class CobolProgram(
 
     protected operator fun String.compareTo(other: CobolItem): Int = -other.compareTo(this)
     protected operator fun Number.compareTo(other: CobolItem): Int = -other.compareTo(this)
+    protected operator fun Number.compareTo(other: Number): Int =
+        this.toCobolDecimal().compareTo(other.toCobolDecimal())
+    protected operator fun Number.compareTo(other: FigurativeConstant): Int {
+        require(other == FigurativeConstant.ZEROS) { "Cannot compare number to $other" }
+        return this.toCobolDecimal().compareTo(BigDecimal.ZERO)
+    }
     protected operator fun Int.compareTo(other: CobolIndex): Int = -other.compareTo(this)
 
     protected fun String.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
     protected fun Number.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
+    protected fun Number.isEqualTo(other: Number): Boolean =
+        this.toCobolDecimal().compareTo(other.toCobolDecimal()) == 0
+    protected fun Number.isEqualTo(other: FigurativeConstant): Boolean =
+        other == FigurativeConstant.ZEROS && this.toCobolDecimal().compareTo(BigDecimal.ZERO) == 0
     protected fun Int.isEqualTo(other: CobolIndex): Boolean = other.isEqualTo(this)
 
     protected fun search(

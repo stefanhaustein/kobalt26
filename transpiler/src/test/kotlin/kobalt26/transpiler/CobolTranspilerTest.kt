@@ -320,4 +320,71 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("subtract(GRP_A.AMT_1, from = GRP_B.AMT_1)"), kt)
         assertTrue(kt.contains("subtract(GRP_A.AMT_2, from = GRP_B.AMT_2)"), kt)
     }
+
+    @Test
+    fun duplicateSiblingCondition88AndFigurativeRanges() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. COND-DUP.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  F-1 PIC 9(5) VALUE 0.
+            |           88  OK VALUE ZEROS THRU 10000.
+            |       77  F-2 PIC X(4) VALUE "ABCD".
+            |           88  OK VALUE LOW-VALUES THRU "ZZZZ".
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           SET OK OF F-2 TO TRUE.
+            |           IF OK OF F-1
+            |               DISPLAY "ONE"
+            |           END-IF.
+            |           IF OK OF F-2
+            |               DISPLAY "TWO"
+            |           END-IF.
+            |           IF F-1 + 12 = 100
+            |               DISPLAY "SUM"
+            |           END-IF.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("val OK by cond88(F_1, thru(ZEROS, 10000))"), kt)
+        assertTrue(kt.contains("var OK_2 by cond88(F_2, thru(LOW_VALUES, \"ZZZZ\"))"), kt)
+        assertTrue(kt.contains("OK_2 = true"), kt)
+        assertTrue(kt.contains("if (OK)"), kt)
+        assertTrue(kt.contains("if (OK_2)"), kt)
+        assertTrue(kt.contains("if ((F_1 + 12).isEqualTo(100))"), kt)
+    }
+
+    @Test
+    fun leadingZeroGroupMoveAndLazyPerformVarying() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. LAZY-MOV.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  GRP.
+            |           05  A PIC 99.
+            |           05  B PIC 99.
+            |       01  TBL.
+            |           05  CELL PIC 99 OCCURS 5.
+            |       77  NUM PIC 9(4).
+            |       77  S1  PIC 9 VALUE 1.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           MOVE 0608 TO GRP NUM.
+            |           PERFORM 1000-BODY VARYING CELL (S1) FROM 10 BY 20
+            |               UNTIL CELL (S1) > 50.
+            |           STOP RUN.
+            |       1000-BODY.
+            |           ADD 1 TO S1.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("move(\"0608\", to = GRP)"), kt)
+        assertTrue(kt.contains("move(608, to = NUM)"), kt)
+        assertTrue(kt.contains("variable = { TBL.CELL[S1] },"), kt)
+        assertTrue(kt.contains("from = { 10 },"), kt)
+        assertTrue(kt.contains("by = { 20 },"), kt)
+    }
 }

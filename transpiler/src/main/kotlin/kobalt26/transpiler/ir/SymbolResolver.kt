@@ -4,25 +4,87 @@ import kobalt26.runtime.data.PicCategory
 import kobalt26.runtime.data.PicSpec
 
 class SymbolResolver(private val program: CobolProgramIr) {
-    private val pathsByName = mutableMapOf<String, MutableList<List<String>>>()
+    private data class SymbolEntry(
+        val qualifierPath: List<String>,
+        val emitPath: List<String>,
+    )
+
+    private val entriesByName = mutableMapOf<String, MutableList<SymbolEntry>>()
     private val itemsByPath = mutableMapOf<List<String>, DataItemIr>()
     private val occursPaths = mutableSetOf<List<String>>()
     private val tableIndices = mutableMapOf<List<String>, List<String>>()
     private val allIndices = mutableListOf<String>()
     private val mutableConditions = mutableSetOf<List<String>>()
 
+    private val disambiguatedFileDescs: List<FileDescIr>
+    private val disambiguatedDataItems: List<DataItemIr>
+    private val disambiguatedLinkageItems: List<DataItemIr>
+
     init {
-        for (fd in program.fileDescs) {
+        val topUsed = mutableSetOf<String>()
+        for (sel in program.fileSelects) topUsed.add(sel.fileName)
+        collectTopLevelReserved(program.fileDescs.flatMap { it.recordItems }, topUsed)
+        collectTopLevelReserved(program.dataItems, topUsed)
+        collectTopLevelReserved(program.linkageItems, topUsed)
+
+        disambiguatedFileDescs = program.fileDescs.map { fd ->
+            fd.copy(recordItems = disambiguateScope(fd.recordItems, topUsed))
+        }
+        disambiguatedDataItems = disambiguateScope(program.dataItems, topUsed)
+        disambiguatedLinkageItems = disambiguateScope(program.linkageItems, topUsed)
+
+        for (fd in disambiguatedFileDescs) {
             for (rec in fd.recordItems) {
                 indexItem(rec, emptyList())
             }
         }
-        for (item in program.dataItems) {
+        for (item in disambiguatedDataItems) {
             indexItem(item, emptyList())
         }
-        for (item in program.linkageItems) {
+        for (item in disambiguatedLinkageItems) {
             indexItem(item, emptyList())
         }
+    }
+
+    private fun collectTopLevelReserved(items: List<DataItemIr>, used: MutableSet<String>) {
+        fun walkIndices(item: DataItemIr) {
+            used.addAll(item.indexedBy)
+            for (c in item.children) walkIndices(c)
+        }
+        for (item in items) {
+            if (item.name != "FILLER" && !item.isCondition) used.add(item.name)
+            walkIndices(item)
+        }
+    }
+
+    private fun disambiguateScope(
+        items: List<DataItemIr>,
+        scopeUsed: MutableSet<String>,
+    ): List<DataItemIr> = items.map { item ->
+        if (item.children.isEmpty()) return@map item
+        val childScopeUsed = if (item.isGroup) {
+            item.children
+                .filter { it.name != "FILLER" && !it.isCondition }
+                .mapTo(mutableSetOf()) { it.name }
+        } else {
+            null
+        }
+        val updatedChildren = item.children.map { child ->
+            if (child.isCondition) {
+                if (scopeUsed.add(child.name)) {
+                    child
+                } else {
+                    var n = 2
+                    while (!scopeUsed.add("${child.name}-$n")) n++
+                    child.copy(emitName = "${child.name}-$n")
+                }
+            } else if (childScopeUsed != null) {
+                disambiguateScope(listOf(child), childScopeUsed).single()
+            } else {
+                child
+            }
+        }
+        item.copy(children = updatedChildren)
     }
 
     private fun indexItem(item: DataItemIr, ancestors: List<String>) {
@@ -30,7 +92,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
         val path = ancestors + item.name
         itemsByPath[path] = item
         if (!item.isAnonymous) {
-            pathsByName.getOrPut(item.name) { mutableListOf() }.add(path)
+            entriesByName.getOrPut(item.name) { mutableListOf() }.add(SymbolEntry(path, path))
         }
         if (item.occurs != null) {
             occursPaths.add(path)
@@ -40,14 +102,27 @@ class SymbolResolver(private val program: CobolProgramIr) {
                     if (idxName !in allIndices) {
                         allIndices.add(idxName)
                     }
-                    pathsByName.getOrPut(idxName) { mutableListOf() }.add(listOf(idxName))
+                    val idxPath = listOf(idxName)
+                    entriesByName.getOrPut(idxName) { mutableListOf() }
+                        .add(SymbolEntry(idxPath, idxPath))
                 }
             }
         }
         for (child in item.children) {
-            // Level-88 conditions live in the same enclosing group as their parent field
-            val childAncestors = if (child.isCondition) ancestors else path
-            indexItem(child, childAncestors)
+            if (child.isCondition) {
+                // Qualifiers include parent field; emitted property lives in enclosing scope
+                val emitPath = ancestors + child.kotlinName
+                val entry = SymbolEntry(
+                    qualifierPath = path + child.name,
+                    emitPath = emitPath,
+                )
+                entriesByName.getOrPut(child.name) { mutableListOf() }.add(entry)
+                if (item.occurs != null) {
+                    occursPaths.add(emitPath)
+                }
+            } else {
+                indexItem(child, path)
+            }
         }
     }
 
@@ -60,6 +135,9 @@ class SymbolResolver(private val program: CobolProgramIr) {
         }
         return program.copy(
             fileSelects = resolvedSelects,
+            fileDescs = disambiguatedFileDescs,
+            dataItems = disambiguatedDataItems,
+            linkageItems = disambiguatedLinkageItems,
             paragraphs = resolvedParagraphs,
             mutableConditions = mutableConditions.toSet(),
             indices = allIndices.toList(),
@@ -67,21 +145,21 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     private fun resolveRef(ref: FieldRefIr): FieldRefIr {
-        val candidates = pathsByName[ref.name]
+        val candidates = entriesByName[ref.name]
             ?: throw IllegalArgumentException("Unresolved COBOL data item '${ref.name}'")
         val matching = if (ref.qualifiers.isEmpty()) {
             candidates
         } else {
-            candidates.filter { path -> matchesQualifiers(path, ref.qualifiers) }
+            candidates.filter { entry -> matchesQualifiers(entry.qualifierPath, ref.qualifiers) }
         }
         require(matching.size == 1) {
             if (matching.isEmpty()) {
                 "Unresolved COBOL data item '${ref.name}' with qualifiers ${ref.qualifiers}"
             } else {
-                "Ambiguous COBOL data item '${ref.name}': $matching"
+                "Ambiguous COBOL data item '${ref.name}': ${matching.map { it.qualifierPath }}"
             }
         }
-        val resolvedPath = matching.single()
+        val resolvedPath = matching.single().emitPath
         val occursDepths = if (ref.subscripts.isNotEmpty()) {
             val found = (0 until resolvedPath.size).filter { d ->
                 resolvedPath.subList(0, d + 1) in occursPaths
@@ -131,10 +209,30 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     private fun resolveStatement(stmt: StatementIr): StatementIr = when (stmt) {
-        is StatementIr.Move -> stmt.copy(
-            source = resolveExpr(stmt.source),
-            targets = stmt.targets.map(::resolveRef),
-        )
+        is StatementIr.Move -> {
+            val resolvedSrc = resolveExpr(stmt.source)
+            val resolvedTargets = stmt.targets.map(::resolveRef)
+            val preserveRaw = (resolvedSrc as? ExprIr.NumberLit)?.text?.let { raw ->
+                raw.isNotEmpty() && raw.all(Char::isDigit)
+            } == true
+            val rawTargets = if (preserveRaw) {
+                resolvedTargets.mapIndexedNotNull { idx, tgt ->
+                    val item = itemsByPath[tgt.resolvedPath]
+                    val isAlphaOrGroup = item != null && (item.isGroup || item.pic?.let { pic ->
+                        val cat = PicSpec.parse(pic, blankWhenZero = item.blankWhenZero).category
+                        cat == PicCategory.ALPHANUMERIC || cat == PicCategory.ALPHANUMERIC_EDITED
+                    } == true)
+                    if (isAlphaOrGroup) idx else null
+                }.toSet()
+            } else {
+                emptySet()
+            }
+            stmt.copy(
+                source = resolvedSrc,
+                targets = resolvedTargets,
+                rawLiteralTargets = rawTargets,
+            )
+        }
         is StatementIr.MoveCorresponding -> {
             val resolvedSrc = resolveRef(stmt.source)
             val resolvedTargets = stmt.targets.map(::resolveRef)

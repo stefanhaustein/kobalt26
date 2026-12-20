@@ -6,9 +6,11 @@ import kotlin.properties.ReadOnlyProperty
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
+sealed interface CobolVaryingTarget
+
 class CobolIndex(
     var value: Int = 1,
-) {
+) : CobolVaryingTarget {
     var cobolName: String = ""
         internal set
 
@@ -131,7 +133,26 @@ sealed interface ConditionMatcher {
 
         override fun assignTrueValue(item: CobolItem) = item.assignAll(value)
     }
+
+    data class BoundRange(val start: Any, val end: Any) : ConditionMatcher {
+        override fun matches(item: CobolItem): Boolean =
+            compareBound(item, start) >= 0 && compareBound(item, end) <= 0
+
+        override fun assignTrueValue(item: CobolItem) {
+            toConditionMatcher(start).assignTrueValue(item)
+        }
+
+        private fun compareBound(item: CobolItem, bound: Any): Int = when (bound) {
+            is FigurativeConstant -> item.compareTo(bound)
+            is AllLiteral -> item.compareTo(bound)
+            is String -> item.compareTo(bound)
+            is Number -> item.compareTo(bound)
+            else -> throw IllegalArgumentException("Unsupported condition bound: $bound")
+        }
+    }
 }
+
+fun thru(start: Any, end: Any): ConditionMatcher = ConditionMatcher.BoundRange(start, end)
 
 class CobolConditionDelegate(
     private val target: CobolItem,
@@ -155,6 +176,47 @@ class CobolConditionDelegate(
             fm.assignTrueValue(target)
         }
     }
+}
+
+class CobolTableCondition(
+    private val target: CobolTable<*>,
+    private val matchers: List<ConditionMatcher>,
+    private val falseMatcher: ConditionMatcher? = null,
+) : ReadOnlyProperty<Any?, CobolTableCondition> {
+    init {
+        require(matchers.isNotEmpty()) { "Level-88 condition requires at least one value" }
+    }
+
+    override fun getValue(thisRef: Any?, property: KProperty<*>): CobolTableCondition = this
+
+    operator fun get(index: Int): Boolean {
+        val element = target[index]
+        return matchers.any { it.matches(element) }
+    }
+
+    operator fun get(index: CobolField): Boolean = get(index.intValue())
+
+    operator fun get(index: CobolIndex): Boolean = get(index.value)
+
+    operator fun get(index: BigDecimal): Boolean = get(index.toInt())
+
+    operator fun set(index: Int, value: Boolean) {
+        val element = target[index]
+        if (value) {
+            matchers.first().assignTrueValue(element)
+        } else {
+            val fm = falseMatcher ?: throw IllegalStateException(
+                "Level-88 table condition has no WHEN SET TO FALSE value"
+            )
+            fm.assignTrueValue(element)
+        }
+    }
+
+    operator fun set(index: CobolField, value: Boolean) = set(index.intValue(), value)
+
+    operator fun set(index: CobolIndex, value: Boolean) = set(index.value, value)
+
+    operator fun set(index: BigDecimal, value: Boolean) = set(index.toInt(), value)
 }
 
 internal fun toConditionMatcher(spec: Any): ConditionMatcher = when (spec) {
@@ -301,6 +363,16 @@ open class CobolGroup : CobolItem() {
         vararg values: Any,
         falseValue: Any? = null,
     ): CobolConditionDelegate = CobolConditionDelegate(
+        target = target,
+        matchers = values.map(::toConditionMatcher),
+        falseMatcher = falseValue?.let(::toConditionMatcher),
+    )
+
+    protected fun cond88(
+        target: CobolTable<*>,
+        vararg values: Any,
+        falseValue: Any? = null,
+    ): CobolTableCondition = CobolTableCondition(
         target = target,
         matchers = values.map(::toConditionMatcher),
         falseMatcher = falseValue?.let(::toConditionMatcher),

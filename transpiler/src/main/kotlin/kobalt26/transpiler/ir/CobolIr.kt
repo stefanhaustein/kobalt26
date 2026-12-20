@@ -57,7 +57,9 @@ data class DataItemIr(
     val children: List<DataItemIr> = emptyList(),
     val copybookClass: String? = null,
     val isAnonymous: Boolean = false,
+    val emitName: String? = null,
 ) {
+    val kotlinName: String get() = emitName ?: name
     val isFiller: Boolean get() = name == "FILLER" || isAnonymous
     val isCondition: Boolean get() = level == 88
     val isIndex: Boolean get() = usage == UsageIr.INDEX && children.isEmpty()
@@ -146,7 +148,11 @@ data class CorrPairIr(
 sealed interface StatementIr {
     fun childStatementLists(): List<List<StatementIr>> = emptyList()
 
-    data class Move(val source: ExprIr, val targets: List<FieldRefIr>) : StatementIr
+    data class Move(
+        val source: ExprIr,
+        val targets: List<FieldRefIr>,
+        val rawLiteralTargets: Set<Int> = emptySet(),
+    ) : StatementIr
     data class MoveCorresponding(
         val source: FieldRefIr,
         val targets: List<FieldRefIr>,

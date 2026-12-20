@@ -192,35 +192,16 @@ class CobolField(
         )
     }
 
-    operator fun compareTo(other: Int): Int =
+    operator fun compareTo(other: Number): Int =
         if (pic.category == PicCategory.NUMERIC) {
-            decimal().compareTo(BigDecimal.valueOf(other.toLong()))
+            decimal().compareTo(other.toCobolDecimal())
         } else {
-            compareTo(other.toString())
+            val str = if (other is BigDecimal) other.toPlainString() else other.toString()
+            compareTo(str)
         }
 
-    operator fun compareTo(other: Long): Int =
-        if (pic.category == PicCategory.NUMERIC) {
-            decimal().compareTo(BigDecimal.valueOf(other))
-        } else {
-            compareTo(other.toString())
-        }
-
-    operator fun compareTo(other: Double): Int =
-        if (pic.category == PicCategory.NUMERIC) {
-            decimal().compareTo(BigDecimal.valueOf(other))
-        } else {
-            compareTo(other.toString())
-        }
-
-    operator fun compareTo(other: BigDecimal): Int =
-        if (pic.category == PicCategory.NUMERIC) {
-            decimal().compareTo(other)
-        } else {
-            compareTo(other.toPlainString())
-        }
-
-    operator fun compareTo(other: CobolIndex): Int = decimal().compareTo(BigDecimal.valueOf(other.value.toLong()))
+    operator fun compareTo(other: CobolIndex): Int =
+        decimal().compareTo(BigDecimal.valueOf(other.value.toLong()))
 
     override operator fun compareTo(other: FigurativeConstant): Int {
         ensureBound()
@@ -230,42 +211,24 @@ class CobolField(
         return super.compareTo(other)
     }
 
-    fun isEqualTo(other: Int): Boolean = compareTo(other) == 0
-
-    fun isEqualTo(other: Long): Boolean = compareTo(other) == 0
-
-    fun isEqualTo(other: Double): Boolean = compareTo(other) == 0
-
-    fun isEqualTo(other: BigDecimal): Boolean = compareTo(other) == 0
+    fun isEqualTo(other: Number): Boolean = compareTo(other) == 0
 
     fun isEqualTo(other: CobolIndex): Boolean = compareTo(other) == 0
 
     operator fun plus(other: CobolField): BigDecimal = decimal().add(other.decimal())
-    operator fun plus(other: Int): BigDecimal = decimal().add(BigDecimal.valueOf(other.toLong()))
-    operator fun plus(other: Double): BigDecimal = decimal().add(BigDecimal.valueOf(other))
-    operator fun plus(other: BigDecimal): BigDecimal = decimal().add(other)
+    operator fun plus(other: Number): BigDecimal = decimal().add(other.toCobolDecimal())
 
     operator fun minus(other: CobolField): BigDecimal = decimal().subtract(other.decimal())
-    operator fun minus(other: Int): BigDecimal = decimal().subtract(BigDecimal.valueOf(other.toLong()))
-    operator fun minus(other: Double): BigDecimal = decimal().subtract(BigDecimal.valueOf(other))
-    operator fun minus(other: BigDecimal): BigDecimal = decimal().subtract(other)
+    operator fun minus(other: Number): BigDecimal = decimal().subtract(other.toCobolDecimal())
 
     operator fun times(other: CobolField): BigDecimal = decimal().multiply(other.decimal())
-    operator fun times(other: Int): BigDecimal = decimal().multiply(BigDecimal.valueOf(other.toLong()))
-    operator fun times(other: Double): BigDecimal = decimal().multiply(BigDecimal.valueOf(other))
-    operator fun times(other: BigDecimal): BigDecimal = decimal().multiply(other)
+    operator fun times(other: Number): BigDecimal = decimal().multiply(other.toCobolDecimal())
 
     operator fun div(other: CobolField): BigDecimal =
         decimal().divide(other.decimal(), 18, RoundingMode.HALF_UP)
 
-    operator fun div(other: Int): BigDecimal =
-        decimal().divide(BigDecimal.valueOf(other.toLong()), 18, RoundingMode.HALF_UP)
-
-    operator fun div(other: Double): BigDecimal =
-        decimal().divide(BigDecimal.valueOf(other), 18, RoundingMode.HALF_UP)
-
-    operator fun div(other: BigDecimal): BigDecimal =
-        decimal().divide(other, 18, RoundingMode.HALF_UP)
+    operator fun div(other: Number): BigDecimal =
+        decimal().divide(other.toCobolDecimal(), 18, RoundingMode.HALF_UP)
 
     private fun writeDisplayNumeric(unscaled: BigInteger, negative: Boolean) {
         val digits = unscaled.toString().padStart(pic.totalDigits, '0')
@@ -371,4 +334,15 @@ class CobolField(
         }
         return BigDecimal.valueOf(raw, pic.decimalScale)
     }
+}
+
+internal fun Number.toCobolDecimal(): BigDecimal = when (this) {
+    is BigDecimal -> this
+    is Int -> BigDecimal.valueOf(this.toLong())
+    is Long -> BigDecimal.valueOf(this)
+    is Short -> BigDecimal.valueOf(this.toLong())
+    is Byte -> BigDecimal.valueOf(this.toLong())
+    is Double -> BigDecimal.valueOf(this)
+    is Float -> BigDecimal.valueOf(this.toDouble())
+    else -> BigDecimal(this.toString())
 }

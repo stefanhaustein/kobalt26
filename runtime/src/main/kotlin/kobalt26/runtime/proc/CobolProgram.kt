@@ -10,6 +10,7 @@ import kobalt26.runtime.data.FigurativeConstant
 import kobalt26.runtime.data.PicCategory
 import kobalt26.runtime.data.PicSpec
 import kobalt26.runtime.data.Usage
+import kobalt26.runtime.data.toCobolDecimal
 import kobalt26.runtime.data.toConditionMatcher
 import kobalt26.runtime.encoding.CobolEncoding
 import kobalt26.runtime.io.CobolFile
@@ -564,28 +565,13 @@ abstract class CobolProgram(
         }
     }
 
-    protected fun move(source: Int, to: CobolItem) {
-        moveNumber(BigDecimal.valueOf(source.toLong()), to)
-    }
-
-    protected fun move(source: Long, to: CobolItem) {
-        moveNumber(BigDecimal.valueOf(source), to)
-    }
-
-    protected fun move(source: Double, to: CobolItem) {
-        moveNumber(BigDecimal.valueOf(source), to)
-    }
-
-    protected fun move(source: BigDecimal, to: CobolItem) {
-        moveNumber(source, to)
-    }
-
-    private fun moveNumber(source: BigDecimal, to: CobolItem) {
+    protected fun move(source: Number, to: CobolItem) {
         to.ensureBound()
+        val dec = source.toCobolDecimal()
         if (to is CobolField) {
-            to.assignDecimal(source)
+            to.assignDecimal(dec)
         } else {
-            val encoded = encoding.encode(source.abs().toPlainString())
+            val encoded = encoding.encode(dec.abs().toPlainString())
             to.writeRawBytes(encoded, 0, encoded.size)
         }
     }
@@ -617,14 +603,17 @@ abstract class CobolProgram(
     protected fun target(field: CobolField, rounded: Boolean = false): ArithTarget =
         ArithTarget(field, rounded)
 
+    private fun figurativeToDecimal(value: FigurativeConstant): BigDecimal {
+        require(value == FigurativeConstant.ZEROS) {
+            "Expected ZEROS as numeric figurative operand, got $value"
+        }
+        return BigDecimal.ZERO
+    }
+
     private fun asDecimal(value: Any): BigDecimal = when (value) {
         is CobolField -> value.decimal()
-        is BigDecimal -> value
-        is Int -> BigDecimal.valueOf(value.toLong())
-        is Long -> BigDecimal.valueOf(value)
-        is Double -> BigDecimal.valueOf(value)
-        is String -> BigDecimal(value)
-        FigurativeConstant.ZEROS -> BigDecimal.ZERO
+        is Number -> value.toCobolDecimal()
+        is FigurativeConstant -> figurativeToDecimal(value)
         else -> throw IllegalArgumentException("Expected numeric operand, got $value")
     }
 
@@ -668,6 +657,48 @@ abstract class CobolProgram(
     }
 
     protected fun add(
+        value: CobolField,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(to, to.decimal().add(value.decimal()), rounded, onSizeError, notOnSizeError)
+    }
+
+    protected fun add(
+        value: Number,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            to,
+            to.decimal().add(value.toCobolDecimal()),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun add(
+        value: FigurativeConstant,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            to,
+            to.decimal().add(figurativeToDecimal(value)),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun add(
         a: Any,
         b: Any,
         giving: CobolField,
@@ -688,9 +719,62 @@ abstract class CobolProgram(
         val sum = values.fold(BigDecimal.ZERO) { acc, v -> acc.add(asDecimal(v)) }
         when {
             giving != null -> assignMany(giving, { sum }, onSizeError, notOnSizeError)
-            to != null -> assignMany(to, { field -> field.decimal().add(sum) }, onSizeError, notOnSizeError)
+            to != null -> assignMany(
+                to,
+                { field -> field.decimal().add(sum) },
+                onSizeError,
+                notOnSizeError,
+            )
             else -> throw IllegalArgumentException("add requires either 'to' or 'giving' targets")
         }
+    }
+
+    protected fun subtract(
+        value: CobolField,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            from,
+            from.decimal().subtract(value.decimal()),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun subtract(
+        value: Number,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            from,
+            from.decimal().subtract(value.toCobolDecimal()),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun subtract(
+        value: FigurativeConstant,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            from,
+            from.decimal().subtract(figurativeToDecimal(value)),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
     }
 
     protected fun subtract(
@@ -717,7 +801,12 @@ abstract class CobolProgram(
         notOnSizeError: (() -> Unit)? = null,
     ) {
         val subtrahend = values.fold(BigDecimal.ZERO) { acc, v -> acc.add(asDecimal(v)) }
-        assignMany(from, { field -> field.decimal().subtract(subtrahend) }, onSizeError, notOnSizeError)
+        assignMany(
+            from,
+            { field -> field.decimal().subtract(subtrahend) },
+            onSizeError,
+            notOnSizeError,
+        )
     }
 
     protected fun subtract(
@@ -733,23 +822,92 @@ abstract class CobolProgram(
     }
 
     protected fun multiply(
-        value: Any,
+        value: CobolField,
         by: CobolField,
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        assignSingle(by, asDecimal(value).multiply(by.decimal()), rounded, onSizeError, notOnSizeError)
+        assignSingle(
+            by,
+            value.decimal().multiply(by.decimal()),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
     }
 
     protected fun multiply(
-        value: Any,
+        value: Number,
+        by: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            by,
+            value.toCobolDecimal().multiply(by.decimal()),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun multiply(
+        value: FigurativeConstant,
+        by: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        assignSingle(
+            by,
+            figurativeToDecimal(value).multiply(by.decimal()),
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun multiply(
+        value: CobolField,
         by: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        val factor = asDecimal(value)
-        assignMany(by, { field -> factor.multiply(field.decimal()) }, onSizeError, notOnSizeError)
+        multiplyMany(value.decimal(), by, onSizeError, notOnSizeError)
+    }
+
+    protected fun multiply(
+        value: Number,
+        by: List<ArithTarget>,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        multiplyMany(value.toCobolDecimal(), by, onSizeError, notOnSizeError)
+    }
+
+    protected fun multiply(
+        value: FigurativeConstant,
+        by: List<ArithTarget>,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        multiplyMany(figurativeToDecimal(value), by, onSizeError, notOnSizeError)
+    }
+
+    private fun multiplyMany(
+        factor: BigDecimal,
+        targets: List<ArithTarget>,
+        onSizeError: (() -> Unit)?,
+        notOnSizeError: (() -> Unit)?,
+    ) {
+        assignMany(
+            targets,
+            { field -> factor.multiply(field.decimal()) },
+            onSizeError,
+            notOnSizeError,
+        )
     }
 
     protected fun multiply(
@@ -781,44 +939,76 @@ abstract class CobolProgram(
     }
 
     protected fun divide(
-        divisor: Any,
+        divisor: CobolField,
         into: CobolField,
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        val d = asDecimal(divisor)
-        if (d.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
-        val q = into.decimal().divide(d, into.pic.fractionalDigits + 6, RoundingMode.DOWN)
-        assignSingle(into, q, rounded, onSizeError, notOnSizeError)
+        executeDivide(into.decimal(), divisor.decimal(), into, null, rounded, onSizeError, notOnSizeError)
     }
 
     protected fun divide(
-        divisor: Any,
+        divisor: Number,
+        into: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        executeDivide(
+            into.decimal(),
+            divisor.toCobolDecimal(),
+            into,
+            null,
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun divide(
+        divisor: FigurativeConstant,
+        into: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        executeDivide(
+            into.decimal(),
+            figurativeToDecimal(divisor),
+            into,
+            null,
+            rounded,
+            onSizeError,
+            notOnSizeError,
+        )
+    }
+
+    protected fun divide(
+        divisor: CobolField,
         into: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        val d = asDecimal(divisor)
-        if (d.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
-        assignMany(
-            into,
-            { field -> field.decimal().divide(d, field.pic.fractionalDigits + 6, RoundingMode.DOWN) },
-            onSizeError,
-            notOnSizeError,
-        )
+        executeDivideMany(divisor.decimal(), into, null, onSizeError, notOnSizeError)
+    }
+
+    protected fun divide(
+        divisor: Number,
+        into: List<ArithTarget>,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        executeDivideMany(divisor.toCobolDecimal(), into, null, onSizeError, notOnSizeError)
+    }
+
+    protected fun divide(
+        divisor: FigurativeConstant,
+        into: List<ArithTarget>,
+        onSizeError: (() -> Unit)? = null,
+        notOnSizeError: (() -> Unit)? = null,
+    ) {
+        executeDivideMany(figurativeToDecimal(divisor), into, null, onSizeError, notOnSizeError)
     }
 
     protected fun divide(
@@ -848,21 +1038,7 @@ abstract class CobolProgram(
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        val d = asDecimal(divisor)
-        val dividend = asDecimal(into)
-        if (d.compareTo(BigDecimal.ZERO) == 0) {
-            if (onSizeError != null || notOnSizeError != null) {
-                onSizeError?.invoke()
-                return
-            }
-            throw ArithmeticException("COBOL division by zero")
-        }
-        assignMany(
-            giving,
-            { field -> dividend.divide(d, field.pic.fractionalDigits + 6, RoundingMode.DOWN) },
-            onSizeError,
-            notOnSizeError,
-        )
+        executeDivideMany(asDecimal(divisor), giving, asDecimal(into), onSizeError, notOnSizeError)
     }
 
     protected fun divideBy(
@@ -892,9 +1068,17 @@ abstract class CobolProgram(
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
     ) {
-        val d = asDecimal(by)
-        val num = asDecimal(dividend)
-        if (d.compareTo(BigDecimal.ZERO) == 0) {
+        executeDivideMany(asDecimal(by), giving, asDecimal(dividend), onSizeError, notOnSizeError)
+    }
+
+    private fun executeDivideMany(
+        divisor: BigDecimal,
+        targets: List<ArithTarget>,
+        fixedDividend: BigDecimal?,
+        onSizeError: (() -> Unit)?,
+        notOnSizeError: (() -> Unit)?,
+    ) {
+        if (divisor.compareTo(BigDecimal.ZERO) == 0) {
             if (onSizeError != null || notOnSizeError != null) {
                 onSizeError?.invoke()
                 return
@@ -902,8 +1086,11 @@ abstract class CobolProgram(
             throw ArithmeticException("COBOL division by zero")
         }
         assignMany(
-            giving,
-            { field -> num.divide(d, field.pic.fractionalDigits + 6, RoundingMode.DOWN) },
+            targets,
+            { field ->
+                val dividend = fixedDividend ?: field.decimal()
+                dividend.divide(divisor, field.pic.fractionalDigits + 6, RoundingMode.DOWN)
+            },
             onSizeError,
             notOnSizeError,
         )
@@ -925,7 +1112,8 @@ abstract class CobolProgram(
             }
             throw ArithmeticException("COBOL division by zero")
         }
-        val rawQuotient = dividend.divide(divisor, giving.pic.fractionalDigits + 6, RoundingMode.DOWN)
+        val rawQuotient =
+            dividend.divide(divisor, giving.pic.fractionalDigits + 6, RoundingMode.DOWN)
         var hadError = false
         val trapError: (() -> Unit)? = if (onSizeError != null || notOnSizeError != null) {
             { hadError = true }
@@ -935,7 +1123,8 @@ abstract class CobolProgram(
         val qErr = giving.assignDecimal(rawQuotient, rounded, trapError)
         if (qErr) hadError = true
         if (!hadError && remainder != null) {
-            val truncatedQuotient = rawQuotient.setScale(giving.pic.fractionalDigits, RoundingMode.DOWN)
+            val truncatedQuotient =
+                rawQuotient.setScale(giving.pic.fractionalDigits, RoundingMode.DOWN)
             val rem = dividend.subtract(truncatedQuotient.multiply(divisor))
             if (remainder.assignDecimal(rem, rounded = false, onSizeError = trapError)) {
                 hadError = true
@@ -946,116 +1135,6 @@ abstract class CobolProgram(
         } else {
             notOnSizeError?.invoke()
         }
-    }
-
-    protected fun add(
-        value: CobolField,
-        to: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(to, to.decimal().add(value.decimal()), rounded, onSizeError, notOnSizeError)
-    }
-
-    protected fun add(
-        value: Int,
-        to: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            to,
-            to.decimal().add(BigDecimal.valueOf(value.toLong())),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
-
-    protected fun add(
-        value: Double,
-        to: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            to,
-            to.decimal().add(BigDecimal.valueOf(value)),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
-
-    protected fun add(
-        value: BigDecimal,
-        to: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(to, to.decimal().add(value), rounded, onSizeError, notOnSizeError)
-    }
-
-    protected fun subtract(
-        value: CobolField,
-        from: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            from,
-            from.decimal().subtract(value.decimal()),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
-
-    protected fun subtract(
-        value: Int,
-        from: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            from,
-            from.decimal().subtract(BigDecimal.valueOf(value.toLong())),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
-
-    protected fun subtract(
-        value: Double,
-        from: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(
-            from,
-            from.decimal().subtract(BigDecimal.valueOf(value)),
-            rounded,
-            onSizeError,
-            notOnSizeError,
-        )
-    }
-
-    protected fun subtract(
-        value: BigDecimal,
-        from: CobolField,
-        rounded: Boolean = false,
-        onSizeError: (() -> Unit)? = null,
-        notOnSizeError: (() -> Unit)? = null,
-    ) {
-        assignSingle(from, from.decimal().subtract(value), rounded, onSizeError, notOnSizeError)
     }
 
     protected fun compute(
@@ -1078,41 +1157,17 @@ abstract class CobolProgram(
         assignMany(targets, { value }, onSizeError, notOnSizeError)
     }
 
-    protected operator fun Int.plus(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this.toLong()).add(other.decimal())
+    protected operator fun Number.plus(other: CobolField): BigDecimal =
+        this.toCobolDecimal().add(other.decimal())
 
-    protected operator fun Int.minus(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this.toLong()).subtract(other.decimal())
+    protected operator fun Number.minus(other: CobolField): BigDecimal =
+        this.toCobolDecimal().subtract(other.decimal())
 
-    protected operator fun Int.times(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this.toLong()).multiply(other.decimal())
+    protected operator fun Number.times(other: CobolField): BigDecimal =
+        this.toCobolDecimal().multiply(other.decimal())
 
-    protected operator fun Int.div(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this.toLong()).divide(other.decimal(), 18, RoundingMode.HALF_UP)
-
-    protected operator fun Double.plus(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this).add(other.decimal())
-
-    protected operator fun Double.minus(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this).subtract(other.decimal())
-
-    protected operator fun Double.times(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this).multiply(other.decimal())
-
-    protected operator fun Double.div(other: CobolField): BigDecimal =
-        BigDecimal.valueOf(this).divide(other.decimal(), 18, RoundingMode.HALF_UP)
-
-    protected operator fun BigDecimal.plus(other: CobolField): BigDecimal =
-        this.add(other.decimal())
-
-    protected operator fun BigDecimal.minus(other: CobolField): BigDecimal =
-        this.subtract(other.decimal())
-
-    protected operator fun BigDecimal.times(other: CobolField): BigDecimal =
-        this.multiply(other.decimal())
-
-    protected operator fun BigDecimal.div(other: CobolField): BigDecimal =
-        this.divide(other.decimal(), 18, RoundingMode.HALF_UP)
+    protected operator fun Number.div(other: CobolField): BigDecimal =
+        this.toCobolDecimal().divide(other.decimal(), 18, RoundingMode.HALF_UP)
 
     protected operator fun CobolField.unaryMinus(): BigDecimal = this.decimal().negate()
     protected operator fun CobolField.unaryPlus(): BigDecimal = this.decimal()
@@ -1309,14 +1364,12 @@ abstract class CobolProgram(
     // --- Symmetric literal comparison helpers ---
 
     protected operator fun String.compareTo(other: CobolItem): Int = -other.compareTo(this)
-    protected operator fun Int.compareTo(other: CobolField): Int = -other.compareTo(this)
+    protected operator fun Number.compareTo(other: CobolField): Int = -other.compareTo(this)
     protected operator fun Int.compareTo(other: CobolIndex): Int = -other.compareTo(this)
-    protected operator fun BigDecimal.compareTo(other: CobolField): Int = -other.compareTo(this)
 
     protected fun String.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
-    protected fun Int.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
+    protected fun Number.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
     protected fun Int.isEqualTo(other: CobolIndex): Boolean = other.isEqualTo(this)
-    protected fun BigDecimal.isEqualTo(other: CobolField): Boolean = other.isEqualTo(this)
 
     protected fun search(
         table: CobolTable<*>,

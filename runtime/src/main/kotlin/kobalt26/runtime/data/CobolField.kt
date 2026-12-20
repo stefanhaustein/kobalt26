@@ -1,0 +1,311 @@
+package kobalt26.runtime.data
+
+import kobalt26.runtime.encoding.CobolEncoding
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+
+class CobolField(
+    val pic: PicSpec,
+    internal val initialValue: Any? = null,
+) : CobolItem(), Comparable<CobolItem> {
+
+    override val byteLength: Int = pic.byteLength
+
+    override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
+        this.buffer = buffer
+        this.absoluteOffset = baseOffset + localOffset
+        this.encoding = encoding
+        this.bound = true
+    }
+
+    override fun applyInitialValues() {
+        val init = initialValue ?: return
+        when (init) {
+            is FigurativeConstant -> assignFigurative(init)
+            is String -> assignString(init)
+            is Int -> assignDecimal(BigDecimal.valueOf(init.toLong()))
+            is Long -> assignDecimal(BigDecimal.valueOf(init))
+            is Double -> assignDecimal(BigDecimal.valueOf(init))
+            is BigDecimal -> assignDecimal(init)
+            else -> throw IllegalArgumentException("Unsupported initial value: $init")
+        }
+    }
+
+    fun stringValue(): String {
+        ensureBound()
+        return encoding.decode(buffer, absoluteOffset, byteLength)
+    }
+
+    fun decimal(): BigDecimal {
+        ensureBound()
+        require(pic.category == PicCategory.NUMERIC) {
+            "Field '$cobolName' (PIC ${pic.raw}) is not numeric"
+        }
+        return when (pic.usage) {
+            Usage.DISPLAY -> readDisplayNumeric()
+            Usage.COMP_3 -> readComp3()
+            Usage.COMP -> readComp()
+        }
+    }
+
+    fun intValue(): Int = decimal().toInt()
+
+    fun longValue(): Long = decimal().toLong()
+
+    fun assignString(value: String) {
+        ensureBound()
+        when (pic.category) {
+            PicCategory.ALPHANUMERIC -> {
+                val encoded = encoding.encode(value)
+                writeRawBytes(encoded, 0, encoded.size)
+            }
+            PicCategory.NUMERIC -> {
+                val trimmed = value.trim()
+                val dec = if (trimmed.isEmpty()) BigDecimal.ZERO else BigDecimal(trimmed)
+                assignDecimal(dec)
+            }
+        }
+    }
+
+    fun assignFigurative(constant: FigurativeConstant) {
+        ensureBound()
+        if (constant == FigurativeConstant.ZEROS && pic.category == PicCategory.NUMERIC) {
+            assignDecimal(BigDecimal.ZERO)
+            return
+        }
+        val fill = when (constant) {
+            FigurativeConstant.SPACES -> encoding.spaceByte
+            FigurativeConstant.ZEROS -> encoding.zeroByte
+            FigurativeConstant.LOW_VALUES -> 0x00.toByte()
+            FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
+        }
+        fillByte(fill)
+    }
+
+    fun assignDecimal(
+        value: BigDecimal,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ): Boolean {
+        ensureBound()
+        if (pic.category == PicCategory.ALPHANUMERIC) {
+            assignString(value.toPlainString())
+            return false
+        }
+
+        val roundingMode = if (rounded) RoundingMode.HALF_UP else RoundingMode.DOWN
+        var scaled = value.setScale(pic.fractionalDigits, roundingMode)
+        if (!pic.signed) {
+            scaled = scaled.abs()
+        }
+        var negative = pic.signed && scaled.signum() < 0
+        var unscaled = scaled.unscaledValue().abs()
+        val limit = BigInteger.TEN.pow(pic.totalDigits)
+
+        if (unscaled >= limit) {
+            if (onSizeError != null) {
+                onSizeError()
+                return true
+            }
+            unscaled = unscaled.mod(limit)
+            if (unscaled == BigInteger.ZERO) {
+                negative = false
+            }
+        }
+
+        when (pic.usage) {
+            Usage.DISPLAY -> writeDisplayNumeric(unscaled, negative)
+            Usage.COMP_3 -> writeComp3(unscaled, negative)
+            Usage.COMP -> writeComp(unscaled, negative)
+        }
+        return false
+    }
+
+    override fun displayString(): String {
+        ensureBound()
+        if (pic.category == PicCategory.ALPHANUMERIC) {
+            return stringValue()
+        }
+        val d = decimal()
+        val negative = d.signum() < 0
+        val digits = d.unscaledValue().abs().toString().padStart(pic.totalDigits, '0')
+        if (!pic.signed) {
+            return digits
+        }
+        val sign = if (negative) "-" else "+"
+        return when (pic.usage) {
+            Usage.DISPLAY -> digits + sign
+            Usage.COMP_3, Usage.COMP -> sign + digits
+        }
+    }
+
+    override fun compareTo(other: CobolItem): Int {
+        ensureBound()
+        other.ensureBound()
+        if (this.pic.category == PicCategory.NUMERIC
+            && other is CobolField
+            && other.pic.category == PicCategory.NUMERIC
+        ) {
+            return this.decimal().compareTo(other.decimal())
+        }
+        return encoding.compareBytes(
+            buffer, absoluteOffset, byteLength,
+            other.buffer, other.absoluteOffset, other.byteLength,
+        )
+    }
+
+    operator fun compareTo(other: Int): Int = decimal().compareTo(BigDecimal.valueOf(other.toLong()))
+
+    operator fun compareTo(other: Long): Int = decimal().compareTo(BigDecimal.valueOf(other))
+
+    operator fun compareTo(other: Double): Int = decimal().compareTo(BigDecimal.valueOf(other))
+
+    operator fun compareTo(other: BigDecimal): Int = decimal().compareTo(other)
+
+    operator fun compareTo(other: String): Int {
+        ensureBound()
+        val encoded = encoding.encode(other)
+        return encoding.compareBytes(buffer, absoluteOffset, byteLength, encoded, 0, encoded.size)
+    }
+
+    fun isEqualTo(other: String): Boolean = compareTo(other) == 0
+
+    fun isEqualTo(other: Int): Boolean = compareTo(other) == 0
+
+    fun isEqualTo(other: BigDecimal): Boolean = compareTo(other) == 0
+
+    fun isEqualTo(other: CobolItem): Boolean = compareTo(other) == 0
+
+    operator fun plus(other: CobolField): BigDecimal = decimal().add(other.decimal())
+    operator fun plus(other: Int): BigDecimal = decimal().add(BigDecimal.valueOf(other.toLong()))
+    operator fun plus(other: Double): BigDecimal = decimal().add(BigDecimal.valueOf(other))
+    operator fun plus(other: BigDecimal): BigDecimal = decimal().add(other)
+
+    operator fun minus(other: CobolField): BigDecimal = decimal().subtract(other.decimal())
+    operator fun minus(other: Int): BigDecimal = decimal().subtract(BigDecimal.valueOf(other.toLong()))
+    operator fun minus(other: Double): BigDecimal = decimal().subtract(BigDecimal.valueOf(other))
+    operator fun minus(other: BigDecimal): BigDecimal = decimal().subtract(other)
+
+    operator fun times(other: CobolField): BigDecimal = decimal().multiply(other.decimal())
+    operator fun times(other: Int): BigDecimal = decimal().multiply(BigDecimal.valueOf(other.toLong()))
+    operator fun times(other: Double): BigDecimal = decimal().multiply(BigDecimal.valueOf(other))
+    operator fun times(other: BigDecimal): BigDecimal = decimal().multiply(other)
+
+    operator fun div(other: CobolField): BigDecimal =
+        decimal().divide(other.decimal(), 18, RoundingMode.HALF_UP)
+
+    operator fun div(other: Int): BigDecimal =
+        decimal().divide(BigDecimal.valueOf(other.toLong()), 18, RoundingMode.HALF_UP)
+
+    operator fun div(other: Double): BigDecimal =
+        decimal().divide(BigDecimal.valueOf(other), 18, RoundingMode.HALF_UP)
+
+    operator fun div(other: BigDecimal): BigDecimal =
+        decimal().divide(other, 18, RoundingMode.HALF_UP)
+
+    private fun writeDisplayNumeric(unscaled: BigInteger, negative: Boolean) {
+        val digits = unscaled.toString().padStart(pic.totalDigits, '0')
+        for (i in 0 until pic.totalDigits - 1) {
+            buffer[absoluteOffset + i] = encoding.encodeUnsignedDigit(digits[i] - '0')
+        }
+        val lastDigit = digits[pic.totalDigits - 1] - '0'
+        buffer[absoluteOffset + pic.totalDigits - 1] = if (pic.signed) {
+            encoding.encodeSignedDigit(lastDigit, negative)
+        } else {
+            encoding.encodeUnsignedDigit(lastDigit)
+        }
+    }
+
+    private fun readDisplayNumeric(): BigDecimal {
+        val sb = StringBuilder(pic.totalDigits)
+        for (i in 0 until pic.totalDigits - 1) {
+            sb.append(encoding.decodeUnsignedDigit(buffer[absoluteOffset + i]))
+        }
+        val lastByte = buffer[absoluteOffset + pic.totalDigits - 1]
+        val (lastDigit, negative) = if (pic.signed) {
+            encoding.decodeSignedDigit(lastByte)
+        } else {
+            encoding.decodeUnsignedDigit(lastByte) to false
+        }
+        sb.append(lastDigit)
+        var unscaled = BigInteger(sb.toString())
+        if (negative && unscaled != BigInteger.ZERO) {
+            unscaled = unscaled.negate()
+        }
+        return BigDecimal(unscaled, pic.fractionalDigits)
+    }
+
+    private fun writeComp3(unscaled: BigInteger, negative: Boolean) {
+        val digitNibbles = byteLength * 2 - 1
+        val digits = unscaled.toString().padStart(digitNibbles, '0')
+        val signNibble = when {
+            !pic.signed -> 0x0F
+            negative -> 0x0D
+            else -> 0x0C
+        }
+        for (b in 0 until byteLength - 1) {
+            val hi = digits[b * 2] - '0'
+            val lo = digits[b * 2 + 1] - '0'
+            buffer[absoluteOffset + b] = ((hi shl 4) or lo).toByte()
+        }
+        val lastDigit = digits[digitNibbles - 1] - '0'
+        buffer[absoluteOffset + byteLength - 1] = ((lastDigit shl 4) or signNibble).toByte()
+    }
+
+    private fun readComp3(): BigDecimal {
+        val sb = StringBuilder(byteLength * 2)
+        for (b in 0 until byteLength - 1) {
+            val raw = buffer[absoluteOffset + b].toInt() and 0xFF
+            val hi = (raw ushr 4) and 0x0F
+            val lo = raw and 0x0F
+            require(hi in 0..9 && lo in 0..9) {
+                "Invalid COMP-3 byte 0x${raw.toString(16).padStart(2, '0')} in '$cobolName'"
+            }
+            sb.append(hi).append(lo)
+        }
+        val last = buffer[absoluteOffset + byteLength - 1].toInt() and 0xFF
+        val lastDigit = (last ushr 4) and 0x0F
+        val signNibble = last and 0x0F
+        require(lastDigit in 0..9) {
+            "Invalid COMP-3 last digit in '$cobolName'"
+        }
+        sb.append(lastDigit)
+        val negative = when (signNibble) {
+            0x0D, 0x0B -> true
+            0x0C, 0x0F, 0x0A, 0x0E -> false
+            else -> throw IllegalArgumentException(
+                "Invalid COMP-3 sign nibble 0x${signNibble.toString(16)} in '$cobolName'"
+            )
+        }
+        var unscaled = BigInteger(sb.toString())
+        if (negative && unscaled != BigInteger.ZERO) {
+            unscaled = unscaled.negate()
+        }
+        return BigDecimal(unscaled, pic.fractionalDigits)
+    }
+
+    private fun writeComp(unscaled: BigInteger, negative: Boolean) {
+        val raw = if (negative) -unscaled.toLong() else unscaled.toLong()
+        for (i in 0 until byteLength) {
+            val shift = (byteLength - 1 - i) * 8
+            buffer[absoluteOffset + i] = ((raw ushr shift) and 0xFF).toByte()
+        }
+    }
+
+    private fun readComp(): BigDecimal {
+        var raw = 0L
+        for (i in 0 until byteLength) {
+            val b = buffer[absoluteOffset + i].toLong() and 0xFFL
+            raw = (raw shl 8) or b
+        }
+        if (pic.signed) {
+            val signBit = 1L shl (byteLength * 8 - 1)
+            if ((raw and signBit) != 0L) {
+                val mask = if (byteLength == 8) -1L else (1L shl (byteLength * 8)) - 1L
+                raw = raw or mask.inv()
+            }
+        }
+        return BigDecimal.valueOf(raw, pic.fractionalDigits)
+    }
+}

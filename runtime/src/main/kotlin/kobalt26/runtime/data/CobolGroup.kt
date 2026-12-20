@@ -1,0 +1,264 @@
+package kobalt26.runtime.data
+
+import kobalt26.runtime.encoding.CobolEncoding
+import java.math.BigDecimal
+import kotlin.properties.ReadOnlyProperty
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+class CobolTable<T : CobolItem>(
+    private val elements: List<T>,
+) : CobolItem() {
+    val size: Int get() = elements.size
+
+    override val byteLength: Int = elements.sumOf { it.byteLength }
+
+    init {
+        var offset = 0
+        for (el in elements) {
+            el.localOffset = offset
+            offset += el.byteLength
+        }
+    }
+
+    operator fun get(index: Int): T {
+        require(index in 1..elements.size) {
+            "COBOL table '$cobolName' subscript $index out of bounds 1..${elements.size}"
+        }
+        return elements[index - 1]
+    }
+
+    operator fun get(index: CobolField): T = get(index.intValue())
+
+    override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
+        this.buffer = buffer
+        this.absoluteOffset = baseOffset + localOffset
+        this.encoding = encoding
+        this.bound = true
+        for (el in elements) {
+            el.bindTo(buffer, this.absoluteOffset, encoding)
+        }
+    }
+
+    override fun applyInitialValues() {
+        for (el in elements) {
+            el.applyInitialValues()
+        }
+    }
+}
+
+sealed interface ConditionMatcher {
+    fun matches(field: CobolField): Boolean
+    fun assignTrueValue(field: CobolField)
+
+    data class SingleString(val value: String) : ConditionMatcher {
+        override fun matches(field: CobolField): Boolean = field.compareTo(value) == 0
+        override fun assignTrueValue(field: CobolField) = field.assignString(value)
+    }
+
+    data class SingleNumber(val value: BigDecimal) : ConditionMatcher {
+        override fun matches(field: CobolField): Boolean = field.compareTo(value) == 0
+        override fun assignTrueValue(field: CobolField) {
+            field.assignDecimal(value)
+        }
+    }
+
+    data class NumberRange(val start: BigDecimal, val end: BigDecimal) : ConditionMatcher {
+        override fun matches(field: CobolField): Boolean {
+            val v = field.decimal()
+            return v >= start && v <= end
+        }
+
+        override fun assignTrueValue(field: CobolField) {
+            field.assignDecimal(start)
+        }
+    }
+
+    data class StringRange(val start: String, val end: String) : ConditionMatcher {
+        override fun matches(field: CobolField): Boolean =
+            field.compareTo(start) >= 0 && field.compareTo(end) <= 0
+
+        override fun assignTrueValue(field: CobolField) = field.assignString(start)
+    }
+}
+
+class CobolConditionDelegate(
+    private val target: CobolField,
+    private val matchers: List<ConditionMatcher>,
+    private val falseMatcher: ConditionMatcher? = null,
+) : ReadWriteProperty<Any?, Boolean> {
+    init {
+        require(matchers.isNotEmpty()) { "Level-88 condition requires at least one value" }
+    }
+
+    override fun getValue(thisRef: Any?, property: KProperty<*>): Boolean =
+        matchers.any { it.matches(target) }
+
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) {
+        if (value) {
+            matchers.first().assignTrueValue(target)
+        } else {
+            val fm = falseMatcher ?: throw IllegalStateException(
+                "Level-88 condition '${property.name}' has no WHEN SET TO FALSE value"
+            )
+            fm.assignTrueValue(target)
+        }
+    }
+}
+
+internal fun toConditionMatcher(spec: Any): ConditionMatcher = when (spec) {
+    is ConditionMatcher -> spec
+    is String -> ConditionMatcher.SingleString(spec)
+    is Int -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec.toLong()))
+    is Long -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec))
+    is Double -> ConditionMatcher.SingleNumber(BigDecimal.valueOf(spec))
+    is BigDecimal -> ConditionMatcher.SingleNumber(spec)
+    is IntRange -> ConditionMatcher.NumberRange(
+        BigDecimal.valueOf(spec.first.toLong()),
+        BigDecimal.valueOf(spec.last.toLong()),
+    )
+    is LongRange -> ConditionMatcher.NumberRange(
+        BigDecimal.valueOf(spec.first),
+        BigDecimal.valueOf(spec.last),
+    )
+    is ClosedRange<*> -> {
+        val start = spec.start
+        val end = spec.endInclusive
+        when {
+            start is String && end is String -> ConditionMatcher.StringRange(start, end)
+            start is BigDecimal && end is BigDecimal -> ConditionMatcher.NumberRange(start, end)
+            else -> throw IllegalArgumentException("Unsupported condition range: $spec")
+        }
+    }
+    else -> throw IllegalArgumentException("Unsupported level-88 condition value: $spec")
+}
+
+open class CobolGroup : CobolItem() {
+    private val children = mutableListOf<ChildEntry>()
+    private var cursor: Int = 0
+    private var maxEnd: Int = 0
+
+    private data class ChildEntry(val item: CobolItem, val isRedefines: Boolean)
+
+    override val byteLength: Int
+        get() = maxEnd
+
+    protected fun pic(
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): ItemDelegateProvider<CobolField> {
+        val field = CobolField(PicSpec.parse(picture, usage), value)
+        registerSequential(field)
+        return ItemDelegateProvider(field)
+    }
+
+    protected fun filler(
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): CobolField {
+        val field = CobolField(PicSpec.parse(picture, usage), value)
+        field.cobolName = "FILLER"
+        registerSequential(field)
+        return field
+    }
+
+    protected fun <T : CobolGroup> group(factory: () -> T): ItemDelegateProvider<T> {
+        val child = factory()
+        registerSequential(child)
+        return ItemDelegateProvider(child)
+    }
+
+    protected fun <T : CobolGroup> redefines(
+        target: CobolItem,
+        factory: () -> T,
+    ): ItemDelegateProvider<T> {
+        val child = factory()
+        registerRedefines(target, child)
+        return ItemDelegateProvider(child)
+    }
+
+    protected fun redefines(
+        target: CobolItem,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): ItemDelegateProvider<CobolField> {
+        val field = CobolField(PicSpec.parse(picture, usage), value)
+        registerRedefines(target, field)
+        return ItemDelegateProvider(field)
+    }
+
+    protected fun <T : CobolGroup> occurs(
+        times: Int,
+        factory: () -> T,
+    ): ItemDelegateProvider<CobolTable<T>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val table = CobolTable(List(times) { factory() })
+        registerSequential(table)
+        return ItemDelegateProvider(table)
+    }
+
+    protected fun occurs(
+        times: Int,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): ItemDelegateProvider<CobolTable<CobolField>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val spec = PicSpec.parse(picture, usage)
+        val table = CobolTable(List(times) { CobolField(spec, value) })
+        registerSequential(table)
+        return ItemDelegateProvider(table)
+    }
+
+    protected fun cond88(
+        target: CobolField,
+        vararg values: Any,
+        falseValue: Any? = null,
+    ): CobolConditionDelegate = CobolConditionDelegate(
+        target = target,
+        matchers = values.map(::toConditionMatcher),
+        falseMatcher = falseValue?.let(::toConditionMatcher),
+    )
+
+    internal fun registerSequential(item: CobolItem) {
+        item.localOffset = cursor
+        cursor += item.byteLength
+        if (cursor > maxEnd) maxEnd = cursor
+        children.add(ChildEntry(item, isRedefines = false))
+    }
+
+    internal fun registerRedefines(target: CobolItem, item: CobolItem) {
+        item.localOffset = target.localOffset
+        val end = item.localOffset + item.byteLength
+        if (end > maxEnd) maxEnd = end
+        children.add(ChildEntry(item, isRedefines = true))
+    }
+
+    override fun bindTo(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
+        this.buffer = buffer
+        this.absoluteOffset = baseOffset + localOffset
+        this.encoding = encoding
+        this.bound = true
+        for (entry in children) {
+            entry.item.bindTo(buffer, this.absoluteOffset, encoding)
+        }
+    }
+
+    override fun applyInitialValues() {
+        for (entry in children) {
+            if (!entry.isRedefines) {
+                entry.item.applyInitialValues()
+            }
+        }
+    }
+
+    class ItemDelegateProvider<T : CobolItem>(private val item: T) {
+        operator fun provideDelegate(thisRef: Any?, property: KProperty<*>): ReadOnlyProperty<Any?, T> {
+            item.cobolName = property.name
+            return ReadOnlyProperty { _, _ -> item }
+        }
+    }
+}

@@ -1,18 +1,16 @@
 # kobalt26
 
-Work-in-progress design for a COBOL DSL and runtime in Kotlin. The goal is to support mechanical
-migration of legacy COBOL programs onto the JVM, so behavior can be tested against the original
-COBOL before refactoring into idiomatic Kotlin.
+Design sketch for a COBOL DSL and runtime in Kotlin. The goal is to establish
+feasibility of mechanical migration of legacy COBOL programs onto the JVM, so 
+behavior can be tested against the original COBOL before refactoring into idiomatic Kotlin.
 
 This is not a modernized COBOL language (for a COBOL-inspired JVM language, see
 [Kobol](https://github.com/kobol-lang/kobol)). Preserving COBOL behavior takes priority over
 idiomatic style in migrated code.
 
-## Target Dialect and Verification
+### Target Dialect and Verification
 
-- **Target semantics**: IBM Enterprise COBOL (z/OS), with planned support for EBCDIC and ASCII
-  encodings, COMP-3 packed decimals, big-endian COMP binary fields, fixed-point truncation and
-  rounding rules, and IBM collating order.
+- **Target semantics**: IBM Enterprise COBOL 
 - **Local verification**: GnuCOBOL (`cobc -std=ibm`) as a local reference compiler for differential
   testing.
 

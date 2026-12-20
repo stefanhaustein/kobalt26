@@ -1,0 +1,468 @@
+package kobalt26.runtime.proc
+
+import kobalt26.runtime.data.CobolConditionDelegate
+import kobalt26.runtime.data.CobolField
+import kobalt26.runtime.data.CobolGroup
+import kobalt26.runtime.data.CobolItem
+import kobalt26.runtime.data.CobolTable
+import kobalt26.runtime.data.FigurativeConstant
+import kobalt26.runtime.data.PicCategory
+import kobalt26.runtime.data.PicSpec
+import kobalt26.runtime.data.Usage
+import kobalt26.runtime.data.toConditionMatcher
+import kobalt26.runtime.encoding.CobolEncoding
+import java.math.BigDecimal
+import kotlin.properties.ReadOnlyProperty
+import kotlin.reflect.KProperty
+
+class Paragraph internal constructor(
+    val index: Int,
+    val name: String,
+    internal val body: () -> Unit,
+)
+
+private class GoToSignal(val target: Paragraph) : Throwable(null, null, false, false)
+
+private object StopRunSignal : Throwable(null, null, false, false) {
+    private fun readResolve(): Any = StopRunSignal
+}
+
+abstract class CobolProgram(
+    val encoding: CobolEncoding = CobolEncoding.ASCII_IBM,
+    private val output: Appendable = System.out,
+) {
+    private val topLevelRecords = mutableListOf<TopLevelRecord>()
+    private val paragraphs = mutableListOf<Paragraph>()
+    private var initialized = false
+
+    private data class TopLevelRecord(
+        val item: CobolItem,
+        val redefinesTarget: CobolItem? = null,
+    )
+
+    // --- Data division delegates ---
+
+    protected fun pic(
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): CobolGroup.ItemDelegateProvider<CobolField> {
+        val field = CobolField(PicSpec.parse(picture, usage), value)
+        topLevelRecords.add(TopLevelRecord(field))
+        return CobolGroup.ItemDelegateProvider(field)
+    }
+
+    protected fun <T : CobolGroup> group(factory: () -> T): CobolGroup.ItemDelegateProvider<T> {
+        val child = factory()
+        topLevelRecords.add(TopLevelRecord(child))
+        return CobolGroup.ItemDelegateProvider(child)
+    }
+
+    protected fun <T : CobolGroup> redefines(
+        target: CobolItem,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<T> {
+        val child = factory()
+        topLevelRecords.add(TopLevelRecord(child, redefinesTarget = target))
+        return CobolGroup.ItemDelegateProvider(child)
+    }
+
+    protected fun redefines(
+        target: CobolItem,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): CobolGroup.ItemDelegateProvider<CobolField> {
+        val field = CobolField(PicSpec.parse(picture, usage), value)
+        topLevelRecords.add(TopLevelRecord(field, redefinesTarget = target))
+        return CobolGroup.ItemDelegateProvider(field)
+    }
+
+    protected fun <T : CobolGroup> occurs(
+        times: Int,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val table = CobolTable(List(times) { factory() })
+        topLevelRecords.add(TopLevelRecord(table))
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun occurs(
+        times: Int,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
+        require(times > 0) { "OCCURS count must be positive: $times" }
+        val spec = PicSpec.parse(picture, usage)
+        val table = CobolTable(List(times) { CobolField(spec, value) })
+        topLevelRecords.add(TopLevelRecord(table))
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun cond88(
+        target: CobolField,
+        vararg values: Any,
+        falseValue: Any? = null,
+    ): CobolConditionDelegate = CobolConditionDelegate(
+        target = target,
+        matchers = values.map(::toConditionMatcher),
+        falseMatcher = falseValue?.let(::toConditionMatcher),
+    )
+
+    // --- Procedure division delegates ---
+
+    protected fun paragraph(
+        name: String? = null,
+        body: () -> Unit,
+    ): ParagraphDelegateProvider = ParagraphDelegateProvider(name, body)
+
+    inner class ParagraphDelegateProvider(
+        private val explicitName: String?,
+        private val body: () -> Unit,
+    ) {
+        operator fun provideDelegate(
+            thisRef: Any?,
+            property: KProperty<*>,
+        ): ReadOnlyProperty<Any?, Paragraph> {
+            val para = Paragraph(
+                index = paragraphs.size,
+                name = explicitName ?: property.name,
+                body = body,
+            )
+            paragraphs.add(para)
+            return ReadOnlyProperty { _, _ -> para }
+        }
+    }
+
+    open inner class CobolSection {
+        protected fun paragraph(
+            name: String? = null,
+            body: () -> Unit,
+        ): ParagraphDelegateProvider = ParagraphDelegateProvider(name, body)
+    }
+
+    // --- Lifecycle and execution ---
+
+    fun initialize() {
+        val backingSizes = mutableMapOf<CobolItem, Int>()
+        for (rec in topLevelRecords) {
+            val root = rec.redefinesTarget ?: rec.item
+            val currentMax = backingSizes[root] ?: 0
+            if (rec.item.byteLength > currentMax) {
+                backingSizes[root] = rec.item.byteLength
+            }
+        }
+        val buffers = mutableMapOf<CobolItem, ByteArray>()
+        for (rec in topLevelRecords) {
+            val root = rec.redefinesTarget ?: rec.item
+            val buf = buffers.getOrPut(root) {
+                ByteArray(backingSizes.getValue(root)) { encoding.spaceByte }
+            }
+            rec.item.bindTo(buf, 0, encoding)
+        }
+        for (rec in topLevelRecords) {
+            if (rec.redefinesTarget == null) {
+                rec.item.applyInitialValues()
+            }
+        }
+        initialized = true
+    }
+
+    fun run() {
+        if (!initialized) {
+            initialize()
+        }
+        if (paragraphs.isEmpty()) return
+        try {
+            executeRange(startIndex = 0, thruIndex = -1)
+        } catch (_: StopRunSignal) {
+            // Normal termination via STOP RUN
+        }
+    }
+
+    private fun executeRange(startIndex: Int, thruIndex: Int) {
+        var pc = startIndex
+        while (pc < paragraphs.size) {
+            val current = paragraphs[pc]
+            try {
+                current.body()
+                if (pc == thruIndex) return
+                pc++
+            } catch (jump: GoToSignal) {
+                pc = jump.target.index
+            }
+        }
+    }
+
+    // --- Control-flow verbs ---
+
+    protected fun perform(target: Paragraph, thru: Paragraph = target) {
+        executeRange(startIndex = target.index, thruIndex = thru.index)
+    }
+
+    protected fun performUntil(
+        target: Paragraph,
+        thru: Paragraph = target,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+    ) {
+        if (testAfter) {
+            do {
+                executeRange(startIndex = target.index, thruIndex = thru.index)
+            } while (!until())
+        } else {
+            while (!until()) {
+                executeRange(startIndex = target.index, thruIndex = thru.index)
+            }
+        }
+    }
+
+    protected fun performUntil(
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+        body: () -> Unit,
+    ) {
+        if (testAfter) {
+            do {
+                body()
+            } while (!until())
+        } else {
+            while (!until()) {
+                body()
+            }
+        }
+    }
+
+    protected fun performVarying(
+        target: Paragraph,
+        thru: Paragraph = target,
+        variable: CobolField,
+        from: Int,
+        by: Int,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+    ) {
+        move(from, to = variable)
+        if (testAfter) {
+            do {
+                executeRange(startIndex = target.index, thruIndex = thru.index)
+                add(by, to = variable)
+            } while (!until())
+        } else {
+            while (!until()) {
+                executeRange(startIndex = target.index, thruIndex = thru.index)
+                add(by, to = variable)
+            }
+        }
+    }
+
+    protected fun performVarying(
+        variable: CobolField,
+        from: Int,
+        by: Int,
+        testAfter: Boolean = false,
+        until: () -> Boolean,
+        body: () -> Unit,
+    ) {
+        move(from, to = variable)
+        if (testAfter) {
+            do {
+                body()
+                add(by, to = variable)
+            } while (!until())
+        } else {
+            while (!until()) {
+                body()
+                add(by, to = variable)
+            }
+        }
+    }
+
+    protected fun goTo(target: Paragraph): Nothing {
+        throw GoToSignal(target)
+    }
+
+    protected fun exit() {
+        // Explicit no-op matching COBOL EXIT paragraph
+    }
+
+    protected fun stopRun(): Nothing {
+        throw StopRunSignal
+    }
+
+    // --- Data movement verbs ---
+
+    protected fun move(source: CobolItem, to: CobolItem) {
+        source.ensureBound()
+        to.ensureBound()
+        if (source is CobolField && to is CobolField) {
+            when {
+                source.pic.category == PicCategory.NUMERIC
+                    && to.pic.category == PicCategory.NUMERIC -> {
+                    to.assignDecimal(source.decimal())
+                }
+                source.pic.category == PicCategory.ALPHANUMERIC
+                    && to.pic.category == PicCategory.ALPHANUMERIC -> {
+                    to.writeRawBytes(source.buffer, source.absoluteOffset, source.byteLength)
+                }
+                source.pic.category == PicCategory.NUMERIC
+                    && to.pic.category == PicCategory.ALPHANUMERIC -> {
+                    val intPart = source.decimal().toBigInteger().abs().toString()
+                        .padStart(source.pic.integerDigits, '0')
+                    to.assignString(intPart)
+                }
+                else -> {
+                    to.assignString(source.stringValue())
+                }
+            }
+        } else {
+            to.writeRawBytes(source.buffer, source.absoluteOffset, source.byteLength)
+        }
+    }
+
+    protected fun move(source: String, to: CobolItem) {
+        to.ensureBound()
+        if (to is CobolField) {
+            to.assignString(source)
+        } else {
+            val encoded = encoding.encode(source)
+            to.writeRawBytes(encoded, 0, encoded.size)
+        }
+    }
+
+    protected fun move(source: Int, to: CobolField) {
+        to.assignDecimal(BigDecimal.valueOf(source.toLong()))
+    }
+
+    protected fun move(source: Long, to: CobolField) {
+        to.assignDecimal(BigDecimal.valueOf(source))
+    }
+
+    protected fun move(source: Double, to: CobolField) {
+        to.assignDecimal(BigDecimal.valueOf(source))
+    }
+
+    protected fun move(source: BigDecimal, to: CobolField) {
+        to.assignDecimal(source)
+    }
+
+    protected fun move(source: FigurativeConstant, to: CobolItem) {
+        to.ensureBound()
+        if (to is CobolField) {
+            to.assignFigurative(source)
+        } else {
+            val fill = when (source) {
+                FigurativeConstant.SPACES -> encoding.spaceByte
+                FigurativeConstant.ZEROS -> encoding.zeroByte
+                FigurativeConstant.LOW_VALUES -> 0x00.toByte()
+                FigurativeConstant.HIGH_VALUES -> 0xFF.toByte()
+            }
+            to.fillByte(fill)
+        }
+    }
+
+    // --- Arithmetic verbs ---
+
+    protected fun add(
+        value: CobolField,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        to.assignDecimal(to.decimal().add(value.decimal()), rounded, onSizeError)
+    }
+
+    protected fun add(
+        value: Int,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        to.assignDecimal(to.decimal().add(BigDecimal.valueOf(value.toLong())), rounded, onSizeError)
+    }
+
+    protected fun add(
+        value: Double,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        to.assignDecimal(to.decimal().add(BigDecimal.valueOf(value)), rounded, onSizeError)
+    }
+
+    protected fun add(
+        value: BigDecimal,
+        to: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        to.assignDecimal(to.decimal().add(value), rounded, onSizeError)
+    }
+
+    protected fun subtract(
+        value: CobolField,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        from.assignDecimal(from.decimal().subtract(value.decimal()), rounded, onSizeError)
+    }
+
+    protected fun subtract(
+        value: Int,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        from.assignDecimal(
+            from.decimal().subtract(BigDecimal.valueOf(value.toLong())),
+            rounded,
+            onSizeError,
+        )
+    }
+
+    protected fun subtract(
+        value: Double,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        from.assignDecimal(
+            from.decimal().subtract(BigDecimal.valueOf(value)),
+            rounded,
+            onSizeError,
+        )
+    }
+
+    protected fun subtract(
+        value: BigDecimal,
+        from: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+    ) {
+        from.assignDecimal(from.decimal().subtract(value), rounded, onSizeError)
+    }
+
+    protected fun compute(
+        target: CobolField,
+        rounded: Boolean = false,
+        onSizeError: (() -> Unit)? = null,
+        expression: () -> BigDecimal,
+    ) {
+        target.assignDecimal(expression(), rounded, onSizeError)
+    }
+
+    // --- Output ---
+
+    protected fun display(vararg items: Any) {
+        for (item in items) {
+            when (item) {
+                is CobolItem -> output.append(item.displayString())
+                else -> output.append(item.toString())
+            }
+        }
+        output.append('\n')
+    }
+}

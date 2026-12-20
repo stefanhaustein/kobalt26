@@ -166,7 +166,11 @@ class EncodingAndDataTest {
             val BUF by pic("X(4)")
             var OVF = false
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 compute(B, rounded = true) { A * 0.0055 } // 0.055 -> 0.06
                 display("R1=", B)
                 compute(B, rounded = false) { A * 0.0055 } // 0.055 -> 0.05

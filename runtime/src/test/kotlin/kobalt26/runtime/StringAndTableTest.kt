@@ -1,4 +1,4 @@
-@file:Suppress("PropertyName")
+@file:Suppress("PropertyName", "FunctionName")
 
 package kobalt26.runtime
 
@@ -47,7 +47,11 @@ class StringAndTableTest {
             val C_IDX by cobolIndex()
             val FOUND by pic("X(6)", value = SPACES)
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 move("99", to = TEXT.slice(3, 2))
                 display("SL=", TEXT, ":", TEXT.slice(5))
 

@@ -268,40 +268,12 @@ abstract class CobolProgram(
         return para
     }
 
-    protected fun paragraph(
-        name: String? = null,
-        body: () -> Unit,
-    ): ParagraphDelegateProvider = ParagraphDelegateProvider(name, body)
+    fun paragraphName(fn: KFunction0<Unit>): String = resolveParagraph(fn).name
 
     private fun resolveParagraph(fn: KFunction0<Unit>): Paragraph =
         paragraphsByRef[fn] ?: throw IllegalStateException(
             "Paragraph '${fn.name}' is not registered in registerProcedure()"
         )
-
-    inner class ParagraphDelegateProvider(
-        private val explicitName: String?,
-        private val body: () -> Unit,
-    ) {
-        operator fun provideDelegate(
-            thisRef: Any?,
-            property: KProperty<*>,
-        ): ReadOnlyProperty<Any?, Paragraph> {
-            val para = Paragraph(
-                index = paragraphs.size,
-                name = explicitName ?: property.name,
-                body = body,
-            )
-            paragraphs.add(para)
-            return ReadOnlyProperty { _, _ -> para }
-        }
-    }
-
-    open inner class CobolSection {
-        protected fun paragraph(
-            name: String? = null,
-            body: () -> Unit,
-        ): ParagraphDelegateProvider = ParagraphDelegateProvider(name, body)
-    }
 
     // --- Lifecycle and execution ---
 
@@ -415,22 +387,11 @@ abstract class CobolProgram(
 
     // --- Control-flow verbs ---
 
-    protected fun perform(target: Paragraph, thru: Paragraph = target) {
-        executeRange(startIndex = target.index, thruIndex = thru.index)
-    }
-
     protected fun perform(target: KFunction0<Unit>, thru: KFunction0<Unit> = target) {
-        perform(resolveParagraph(target), resolveParagraph(thru))
-    }
-
-    protected fun performTimes(target: Paragraph, thru: Paragraph = target, times: Int) {
-        repeat(times) {
-            executeRange(startIndex = target.index, thruIndex = thru.index)
-        }
-    }
-
-    protected fun performTimes(target: Paragraph, thru: Paragraph = target, times: CobolField) {
-        performTimes(target, thru, times.intValue())
+        executeRange(
+            startIndex = resolveParagraph(target).index,
+            thruIndex = resolveParagraph(thru).index,
+        )
     }
 
     protected fun performTimes(
@@ -438,7 +399,11 @@ abstract class CobolProgram(
         thru: KFunction0<Unit> = target,
         times: Int,
     ) {
-        performTimes(resolveParagraph(target), resolveParagraph(thru), times)
+        val start = resolveParagraph(target).index
+        val end = resolveParagraph(thru).index
+        repeat(times) {
+            executeRange(startIndex = start, thruIndex = end)
+        }
     }
 
     protected fun performTimes(
@@ -446,24 +411,7 @@ abstract class CobolProgram(
         thru: KFunction0<Unit> = target,
         times: CobolField,
     ) {
-        performTimes(resolveParagraph(target), resolveParagraph(thru), times.intValue())
-    }
-
-    protected fun performUntil(
-        target: Paragraph,
-        thru: Paragraph = target,
-        testAfter: Boolean = false,
-        until: () -> Boolean,
-    ) {
-        if (testAfter) {
-            do {
-                executeRange(startIndex = target.index, thruIndex = thru.index)
-            } while (!until())
-        } else {
-            while (!until()) {
-                executeRange(startIndex = target.index, thruIndex = thru.index)
-            }
-        }
+        performTimes(target, thru, times.intValue())
     }
 
     protected fun performUntil(
@@ -472,7 +420,17 @@ abstract class CobolProgram(
         testAfter: Boolean = false,
         until: () -> Boolean,
     ) {
-        performUntil(resolveParagraph(target), resolveParagraph(thru), testAfter, until)
+        val start = resolveParagraph(target).index
+        val end = resolveParagraph(thru).index
+        if (testAfter) {
+            do {
+                executeRange(startIndex = start, thruIndex = end)
+            } while (!until())
+        } else {
+            while (!until()) {
+                executeRange(startIndex = start, thruIndex = end)
+            }
+        }
     }
 
     protected fun performUntil(
@@ -492,29 +450,6 @@ abstract class CobolProgram(
     }
 
     protected fun performVarying(
-        target: Paragraph,
-        thru: Paragraph = target,
-        variable: CobolField,
-        from: Int,
-        by: Int,
-        testAfter: Boolean = false,
-        until: () -> Boolean,
-    ) {
-        move(from, to = variable)
-        if (testAfter) {
-            do {
-                executeRange(startIndex = target.index, thruIndex = thru.index)
-                add(by, to = variable)
-            } while (!until())
-        } else {
-            while (!until()) {
-                executeRange(startIndex = target.index, thruIndex = thru.index)
-                add(by, to = variable)
-            }
-        }
-    }
-
-    protected fun performVarying(
         target: KFunction0<Unit>,
         thru: KFunction0<Unit> = target,
         variable: CobolField,
@@ -523,7 +458,20 @@ abstract class CobolProgram(
         testAfter: Boolean = false,
         until: () -> Boolean,
     ) {
-        performVarying(resolveParagraph(target), resolveParagraph(thru), variable, from, by, testAfter, until)
+        val start = resolveParagraph(target).index
+        val end = resolveParagraph(thru).index
+        move(from, to = variable)
+        if (testAfter) {
+            do {
+                executeRange(startIndex = start, thruIndex = end)
+                add(by, to = variable)
+            } while (!until())
+        } else {
+            while (!until()) {
+                executeRange(startIndex = start, thruIndex = end)
+                add(by, to = variable)
+            }
+        }
     }
 
     protected fun performVarying(
@@ -546,10 +494,6 @@ abstract class CobolProgram(
                 add(by, to = variable)
             }
         }
-    }
-
-    protected fun goTo(target: Paragraph): Nothing {
-        throw GoToSignal(target)
     }
 
     protected fun goTo(target: KFunction0<Unit>): Nothing {

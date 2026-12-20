@@ -1,4 +1,4 @@
-@file:Suppress("PropertyName")
+@file:Suppress("PropertyName", "FunctionName")
 
 package kobalt26.runtime
 
@@ -82,7 +82,11 @@ class EditedPicAndVerbsTest {
             val DIV_ERR by pic("X(1)", value = "N")
             val G by group(::InitGroup)
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 divideBy(A, by = B, giving = Q, remainder = R)
                 display("Q=", Q, " R=", R)
                 divideBy(A, by = 0, giving = Q, onSizeError = { move("Y", to = DIV_ERR) })

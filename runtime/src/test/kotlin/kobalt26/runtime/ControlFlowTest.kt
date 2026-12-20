@@ -1,3 +1,5 @@
+@file:Suppress("PropertyName", "FunctionName")
+
 package kobalt26.runtime
 
 import kobalt26.runtime.encoding.CobolEncoding
@@ -15,37 +17,47 @@ class ControlFlowTest {
             val FLAG by pic("X(1)", value = "N")
             val I by pic("9(2)", value = 0)
 
-            val _0000_MAIN by paragraph {
-                perform(_1000_STEP_A, thru = _1000_STEP_EXIT)
+            override fun registerProcedure() {
+                paragraph(::_0000_MAIN)
+                paragraph(::_1000_STEP_A)
+                paragraph(::_1000_STEP_B)
+                paragraph(::_1000_STEP_EXIT)
+                paragraph(::_2000_TAIL_1)
+                paragraph(::_2000_TAIL_2)
+                paragraph(::_9999_UNREACHABLE)
+            }
+
+            fun _0000_MAIN() {
+                perform(::_1000_STEP_A, thru = ::_1000_STEP_EXIT)
                 move("Y", to = FLAG)
-                perform(_1000_STEP_A, thru = _1000_STEP_EXIT)
-                goTo(_2000_TAIL_1)
+                perform(::_1000_STEP_A, thru = ::_1000_STEP_EXIT)
+                goTo(::_2000_TAIL_1)
             }
 
-            val _1000_STEP_A by paragraph {
+            fun _1000_STEP_A() {
                 display("A:", FLAG)
-                if (FLAG.isEqualTo("Y")) goTo(_1000_STEP_EXIT)
+                if (FLAG.isEqualTo("Y")) goTo(::_1000_STEP_EXIT)
             }
 
-            val _1000_STEP_B by paragraph {
+            fun _1000_STEP_B() {
                 display("B")
             }
 
-            val _1000_STEP_EXIT by paragraph {
+            fun _1000_STEP_EXIT() {
                 display("EXIT")
                 exit()
             }
 
-            val _2000_TAIL_1 by paragraph {
+            fun _2000_TAIL_1() {
                 display("TAIL1")
             }
 
-            val _2000_TAIL_2 by paragraph {
+            fun _2000_TAIL_2() {
                 display("TAIL2")
                 stopRun()
             }
 
-            val _9999_UNREACHABLE by paragraph {
+            fun _9999_UNREACHABLE() {
                 display("UNREACHABLE")
             }
         }
@@ -64,31 +76,42 @@ class ControlFlowTest {
         class ScopedProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
             val HEADER by pic("X(4)", value = "HDR1")
 
-            val MAIN by paragraph {
-                perform(HEADER_PARA)
-                perform(SEC_A.EXIT)
-                perform(SEC_B.EXIT)
-                stopRun()
-            }
-
-            val HEADER_PARA by paragraph(name = "HEADER") {
-                display("DATA=", HEADER)
-            }
-
-            inner class SecA : CobolSection() {
-                val EXIT by paragraph { display("SEC_A.EXIT") }
+            inner class SecA {
+                fun EXIT() {
+                    display("SEC_A.EXIT")
+                }
             }
             val SEC_A = SecA()
 
-            inner class SecB : CobolSection() {
-                val EXIT by paragraph { display("SEC_B.EXIT") }
+            inner class SecB {
+                fun EXIT() {
+                    display("SEC_B.EXIT")
+                }
             }
             val SEC_B = SecB()
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+                paragraph(::HEADER_PARA, name = "HEADER")
+                paragraph(SEC_A::EXIT)
+                paragraph(SEC_B::EXIT)
+            }
+
+            fun MAIN() {
+                perform(::HEADER_PARA)
+                perform(SEC_A::EXIT)
+                perform(SEC_B::EXIT)
+                stopRun()
+            }
+
+            fun HEADER_PARA() {
+                display("DATA=", HEADER)
+            }
         }
 
         val prog = ScopedProg()
-        assertEquals("HEADER", prog.HEADER_PARA.name)
         prog.run()
+        assertEquals("HEADER", prog.paragraphName(prog::HEADER_PARA))
         assertEquals("DATA=HDR1\nSEC_A.EXIT\nSEC_B.EXIT\n", out.toString())
     }
 
@@ -106,7 +129,11 @@ class ControlFlowTest {
 
             override fun linkageParams() = listOf(LS_TARGET, LS_DELTA)
 
-            val RUN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::RUN)
+            }
+
+            fun RUN() {
                 add(1, to = CALL_COUNT)
                 add(LS_DELTA, to = LS_TARGET)
                 display("SUB#", CALL_COUNT, "=", LS_TARGET)
@@ -118,7 +145,11 @@ class ControlFlowTest {
             val ACC by pic("9(4)", value = 10)
             val STEP by pic("9(2)", value = 5)
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 call(::AdderSub, ACC, STEP)
                 call(::AdderSub, ACC, STEP)
                 display("FINAL=", ACC)

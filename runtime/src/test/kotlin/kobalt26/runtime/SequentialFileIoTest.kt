@@ -1,4 +1,4 @@
-@file:Suppress("PropertyName")
+@file:Suppress("PropertyName", "FunctionName")
 
 package kobalt26.runtime
 
@@ -28,7 +28,11 @@ class SequentialFileIoTest {
             val OUT_REC by group(::FixedRec)
             val OUT_FILE by cobolFile("qsam.bin", OUT_REC, FileOrganization.SEQUENTIAL)
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 openOutput(OUT_FILE)
                 move("A001", to = OUT_REC.ACCT)
                 move(BigDecimal("125.50"), to = OUT_REC.AMT)
@@ -52,7 +56,11 @@ class SequentialFileIoTest {
                 fileStatus = { IN_STAT },
             )
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 openInput(IN_FILE)
                 performUntil(until = { EOF.isEqualTo("Y") }) {
                     read(
@@ -100,7 +108,11 @@ class SequentialFileIoTest {
                 organization = FileOrganization.LINE_SEQUENTIAL,
             )
 
-            val MAIN by paragraph {
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
                 openInput(MISSING_FILE)
                 display("MISS=", MISSING_STAT)
                 openOutput(LOG_FILE)

@@ -172,9 +172,12 @@ verified against `cobc -std=ibm`.
 
 - **Operations** (runtime): MOVE (elementary, group, and CORRESPONDING), INITIALIZE, ADD, SUBTRACT,
   MULTIPLY, DIVIDE (CORRESPONDING for ADD/SUBTRACT, GIVING, REMAINDER, multi-operand/multi-target,
-  ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR), COMPUTE, reference modification (slice), STRING,
-  UNSTRING, INSPECT (TALLYING/REPLACING/CONVERTING), SEARCH (including VARYING), encoding-aware
-  comparisons, IF/ELSE, EVALUATE (via Kotlin when), and DISPLAY.
+  ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR), COMPUTE (including exponentiation `**`), reference
+  modification (slice), STRING, UNSTRING, INSPECT (TALLYING/REPLACING/CONVERTING), SEARCH (including
+  VARYING), encoding-aware comparisons, class conditions (NUMERIC, ALPHABETIC, ALPHABETIC-LOWER,
+  ALPHABETIC-UPPER, and SPECIAL-NAMES CLASS), sign conditions, abbreviated combined relation
+  conditions, SPECIAL-NAMES switches (SET ... TO ON/OFF), IF/ELSE, EVALUATE (via Kotlin when), and
+  DISPLAY.
 
 - **Sequential file I/O** (runtime): CobolFileSystem (LocalCobolFileSystem and
   InMemoryCobolFileSystem), SEQUENTIAL (fixed-length records) and LINE SEQUENTIAL files, multiple
@@ -206,10 +209,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 66 | Remaining 29 use out-of-scope or unimplemented features (such as ACCEPT, ALTER, level-66 RENAMES, and switch-status conditions) |
-| Compiled with kotlinc | 66 | |
-| Executed to completion | 66 | |
-| Passed with 0 `FAIL*` lines | 64 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 71 | Remaining 24 use out-of-scope or unimplemented features (such as ACCEPT, ALTER, and level-66 RENAMES) |
+| Compiled with kotlinc | 71 | |
+| Executed to completion | 71 | |
+| Passed with 0 `FAIL*` lines | 69 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

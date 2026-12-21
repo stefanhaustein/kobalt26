@@ -231,12 +231,28 @@ internal class ProcedureDivisionParser(
             targets.add(expr.parseFieldRef())
         }
         return when {
-            scanner.tryConsume("TO") -> {
-                if (scanner.tryConsume("TRUE")) {
-                    StatementIr.SetTrue(targets)
-                } else {
-                    StatementIr.SetIndex(targets, SetIndexModeIr.TO, expr.parseAtomExpr())
+            scanner.tryConsume("TO") -> when {
+                scanner.tryConsume("TRUE") -> StatementIr.SetTrue(targets)
+                scanner.isWordIn("ON", "OFF") -> {
+                    val updates = mutableListOf<Pair<String, Boolean>>()
+                    val isOn = scanner.consume().text == "ON"
+                    for (t in targets) updates.add(t.name to isOn)
+                    while (!isAtOperandEnd()) {
+                        val moreTargets = mutableListOf<String>()
+                        while (!scanner.eof && !scanner.isWord("TO")) {
+                            moreTargets.add(scanner.consume(CobolTokenType.WORD).text)
+                        }
+                        scanner.consume("TO")
+                        val nextOn = when {
+                            scanner.tryConsume("ON") -> true
+                            scanner.tryConsume("OFF") -> false
+                            else -> throw scanner.exception("Expected ON or OFF in SET")
+                        }
+                        for (t in moreTargets) updates.add(t to nextOn)
+                    }
+                    StatementIr.SetSwitch(updates)
                 }
+                else -> StatementIr.SetIndex(targets, SetIndexModeIr.TO, expr.parseAtomExpr())
             }
             scanner.tryConsume("UP") -> {
                 scanner.consume("BY")
@@ -256,7 +272,7 @@ internal class ProcedureDivisionParser(
         scanner.tryConsume("THEN")
         val thenBranch = parseStatementsUntil("ELSE", "END-IF")
         val elseBranch = if (scanner.tryConsume("ELSE")) {
-            parseStatementsUntil("END-IF")
+            parseStatementsUntil("ELSE", "END-IF")
         } else {
             emptyList()
         }

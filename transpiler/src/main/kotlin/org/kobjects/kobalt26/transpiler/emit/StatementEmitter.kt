@@ -3,6 +3,7 @@ package org.kobjects.kobalt26.transpiler.emit
 import org.kobjects.kobalt26.transpiler.ir.ArithTargetIr
 import org.kobjects.kobalt26.transpiler.ir.ArithVerbIr
 import org.kobjects.kobalt26.transpiler.ir.BinaryOpIr
+import org.kobjects.kobalt26.transpiler.ir.BuiltinClassIr
 import org.kobjects.kobalt26.transpiler.ir.ExprIr
 import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FigurativeIr
@@ -63,6 +64,11 @@ internal class StatementEmitter(
             is StatementIr.SetTrue -> {
                 for (t in stmt.targets) {
                     out.line("${renderFieldRef(t)} = true")
+                }
+            }
+            is StatementIr.SetSwitch -> {
+                for ((sysName, isOn) in stmt.updates) {
+                    out.line("setSwitch(\"${escapeKotlinString(sysName)}\", $isOn)")
                 }
             }
             is StatementIr.SetIndex -> {
@@ -493,6 +499,8 @@ internal class StatementEmitter(
         is ExprIr.Ref -> expr.ref.subscripts.isNotEmpty() || expr.ref.refMod != null
         is ExprIr.Unary -> hasDynamicRef(expr.operand)
         is ExprIr.Binary -> hasDynamicRef(expr.left) || hasDynamicRef(expr.right)
+        is ExprIr.ClassTest -> hasDynamicRef(expr.target)
+        is ExprIr.UserClassTest -> hasDynamicRef(expr.target)
         else -> false
     }
 
@@ -650,15 +658,54 @@ internal class StatementEmitter(
                 }
             }
         }
+        is ExprIr.ClassTest -> {
+            val fn = when (expr.kind) {
+                BuiltinClassIr.NUMERIC -> "isNumeric"
+                BuiltinClassIr.ALPHABETIC -> "isAlphabetic"
+                BuiltinClassIr.ALPHABETIC_LOWER -> "isAlphabeticLower"
+                BuiltinClassIr.ALPHABETIC_UPPER -> "isAlphabeticUpper"
+            }
+            "${renderReceiver(expr.target)}.$fn()"
+        }
+        is ExprIr.UserClassTest -> {
+            val cls = IdentifierMapper.toKotlinIdentifier(expr.className)
+            "${renderReceiver(expr.target)}.isInClass($cls)"
+        }
         is ExprIr.Binary -> when (expr.op) {
             BinaryOpIr.EQ -> "${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
             BinaryOpIr.NEQ -> "!${renderReceiver(expr.left)}.isEqualTo(${renderExpr(expr.right)})"
             BinaryOpIr.AND -> "(${renderExpr(expr.left)} && ${renderExpr(expr.right)})"
             BinaryOpIr.OR -> "(${renderExpr(expr.left)} || ${renderExpr(expr.right)})"
-            BinaryOpIr.ADD -> "${renderExpr(expr.left)} + ${renderExpr(expr.right)}"
-            BinaryOpIr.SUB -> "${renderExpr(expr.left)} - ${renderExpr(expr.right)}"
-            BinaryOpIr.MUL -> "${renderExpr(expr.left)} * ${renderExpr(expr.right)}"
-            BinaryOpIr.DIV -> "${renderExpr(expr.left)} / ${renderExpr(expr.right)}"
+            BinaryOpIr.ADD -> {
+                val l = renderArithOperand(expr.left, expr.op, false)
+                val r = renderArithOperand(expr.right, expr.op, true)
+                "$l + $r"
+            }
+            BinaryOpIr.SUB -> {
+                val l = renderArithOperand(expr.left, expr.op, false)
+                val r = renderArithOperand(expr.right, expr.op, true)
+                "$l - $r"
+            }
+            BinaryOpIr.MUL -> {
+                val l = renderArithOperand(expr.left, expr.op, false)
+                val r = renderArithOperand(expr.right, expr.op, true)
+                "$l * $r"
+            }
+            BinaryOpIr.DIV -> {
+                val l = renderArithOperand(expr.left, expr.op, false)
+                val r = renderArithOperand(expr.right, expr.op, true)
+                val adjL = if (isPureIntExpr(expr.left) && isPureIntExpr(expr.right)) {
+                    if (expr.left is ExprIr.Binary || expr.left is ExprIr.Unary) {
+                        "($l).toBigDecimal()"
+                    } else {
+                        "$l.toBigDecimal()"
+                    }
+                } else {
+                    l
+                }
+                "$adjL / $r"
+            }
+            BinaryOpIr.POW -> "pow(${renderExpr(expr.left)}, ${renderExpr(expr.right)})"
             BinaryOpIr.LT -> "${renderExpr(expr.left)} < ${renderExpr(expr.right)}"
             BinaryOpIr.LE -> "${renderExpr(expr.left)} <= ${renderExpr(expr.right)}"
             BinaryOpIr.GT -> "${renderExpr(expr.left)} > ${renderExpr(expr.right)}"
@@ -666,8 +713,40 @@ internal class StatementEmitter(
         }
     }
 
+    private fun arithPrec(op: BinaryOpIr): Int = when (op) {
+        BinaryOpIr.ADD, BinaryOpIr.SUB -> 1
+        BinaryOpIr.MUL, BinaryOpIr.DIV -> 2
+        else -> 3
+    }
+
+    private fun renderArithOperand(
+        operand: ExprIr,
+        parentOp: BinaryOpIr,
+        isRight: Boolean,
+    ): String {
+        val code = renderExpr(operand)
+        if (operand !is ExprIr.Binary || operand.op == BinaryOpIr.POW) return code
+        val pChild = arithPrec(operand.op)
+        val pParent = arithPrec(parentOp)
+        val needsParens = pChild < pParent || (
+            isRight && pChild == pParent
+                && (parentOp == BinaryOpIr.SUB || parentOp == BinaryOpIr.DIV)
+            )
+        return if (needsParens) "($code)" else code
+    }
+
+    private fun isPureIntExpr(expr: ExprIr): Boolean = when (expr) {
+        is LiteralIr.NumberLit -> '.' !in expr.text
+            && expr.text.trimStart('+', '-').trimStart('0').length <= 9
+        is ExprIr.Unary -> expr.op != UnaryOpIr.NOT && isPureIntExpr(expr.operand)
+        is ExprIr.Binary -> expr.op in setOf(BinaryOpIr.ADD, BinaryOpIr.SUB, BinaryOpIr.MUL)
+            && isPureIntExpr(expr.left) && isPureIntExpr(expr.right)
+        else -> false
+    }
+
     private fun renderReceiver(expr: ExprIr): String {
         val rendered = renderExpr(expr)
+        if (expr is ExprIr.Binary && expr.op == BinaryOpIr.POW) return rendered
         return if (expr is ExprIr.Binary || expr is ExprIr.Unary) "($rendered)" else rendered
     }
 }

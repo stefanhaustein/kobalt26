@@ -71,8 +71,19 @@ abstract class CobolProgram(
     private val paragraphs = mutableListOf<Paragraph>()
     private val paragraphsByRef = mutableMapOf<KFunction0<Unit>, Paragraph>()
     private val calledPrograms = mutableMapOf<Any, CobolProgram>()
+    private val switchStates = mutableMapOf<String, Boolean>()
     private var initialized = false
     private var procedureRegistered = false
+
+    fun setSwitch(systemName: String, value: Boolean) {
+        switchStates[systemName.uppercase()] = value
+    }
+
+    protected fun switchState(systemName: String): Boolean =
+        switchStates[systemName.uppercase()] ?: false
+
+    protected fun cobolClass(vararg entries: Any): BooleanArray =
+        encoding.buildClassSet(*entries)
 
     private data class TopLevelRecord(
         val item: CobolItem,
@@ -1064,6 +1075,105 @@ abstract class CobolProgram(
         this.toCobolDecimal().divide(
             other.decimal(), INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP,
         )
+
+    protected operator fun BigDecimal.plus(other: BigDecimal): BigDecimal = this.add(other)
+    protected operator fun BigDecimal.minus(other: BigDecimal): BigDecimal = this.subtract(other)
+    protected operator fun BigDecimal.times(other: BigDecimal): BigDecimal = this.multiply(other)
+    protected operator fun BigDecimal.div(other: BigDecimal): BigDecimal =
+        this.divide(other, INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP)
+
+    protected operator fun BigDecimal.plus(other: Number): BigDecimal =
+        this.add(other.toCobolDecimal())
+
+    protected operator fun BigDecimal.minus(other: Number): BigDecimal =
+        this.subtract(other.toCobolDecimal())
+
+    protected operator fun BigDecimal.times(other: Number): BigDecimal =
+        this.multiply(other.toCobolDecimal())
+
+    protected operator fun BigDecimal.div(other: Number): BigDecimal =
+        this.divide(other.toCobolDecimal(), INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP)
+
+    protected operator fun Int.plus(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().add(other)
+
+    protected operator fun Int.minus(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().subtract(other)
+
+    protected operator fun Int.times(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().multiply(other)
+
+    protected operator fun Int.div(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().divide(other, INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP)
+
+    protected operator fun Long.plus(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().add(other)
+
+    protected operator fun Long.minus(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().subtract(other)
+
+    protected operator fun Long.times(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().multiply(other)
+
+    protected operator fun Long.div(other: BigDecimal): BigDecimal =
+        this.toCobolDecimal().divide(other, INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP)
+
+    protected operator fun FigurativeConstant.plus(other: Any): BigDecimal =
+        CobolArithmetic.figurativeToDecimal(this).add(CobolArithmetic.asDecimal(other))
+
+    protected operator fun FigurativeConstant.minus(other: Any): BigDecimal =
+        CobolArithmetic.figurativeToDecimal(this).subtract(CobolArithmetic.asDecimal(other))
+
+    protected operator fun FigurativeConstant.times(other: Any): BigDecimal =
+        CobolArithmetic.figurativeToDecimal(this).multiply(CobolArithmetic.asDecimal(other))
+
+    protected operator fun FigurativeConstant.div(other: Any): BigDecimal =
+        CobolArithmetic.figurativeToDecimal(this).divide(
+            CobolArithmetic.asDecimal(other), INTERMEDIATE_DIVIDE_SCALE, RoundingMode.HALF_UP,
+        )
+
+    protected operator fun CobolField.plus(other: FigurativeConstant): BigDecimal =
+        decimal().add(CobolArithmetic.figurativeToDecimal(other))
+
+    protected operator fun CobolField.minus(other: FigurativeConstant): BigDecimal =
+        decimal().subtract(CobolArithmetic.figurativeToDecimal(other))
+
+    protected operator fun CobolField.times(other: FigurativeConstant): BigDecimal =
+        decimal().multiply(CobolArithmetic.figurativeToDecimal(other))
+
+    protected operator fun CobolField.div(other: FigurativeConstant): BigDecimal =
+        decimal().divide(
+            CobolArithmetic.figurativeToDecimal(other),
+            INTERMEDIATE_DIVIDE_SCALE,
+            RoundingMode.HALF_UP,
+        )
+
+    protected operator fun Number.plus(other: FigurativeConstant): BigDecimal =
+        this.toCobolDecimal().add(CobolArithmetic.figurativeToDecimal(other))
+
+    protected operator fun Number.minus(other: FigurativeConstant): BigDecimal =
+        this.toCobolDecimal().subtract(CobolArithmetic.figurativeToDecimal(other))
+
+    protected operator fun Number.times(other: FigurativeConstant): BigDecimal =
+        this.toCobolDecimal().multiply(CobolArithmetic.figurativeToDecimal(other))
+
+    protected operator fun Number.div(other: FigurativeConstant): BigDecimal =
+        this.toCobolDecimal().divide(
+            CobolArithmetic.figurativeToDecimal(other),
+            INTERMEDIATE_DIVIDE_SCALE,
+            RoundingMode.HALF_UP,
+        )
+
+    protected fun pow(base: Any, exp: Any): BigDecimal {
+        val b = CobolArithmetic.asDecimal(base)
+        val e = CobolArithmetic.asDecimal(exp)
+        val stripped = e.stripTrailingZeros()
+        if (stripped.scale() <= 0) {
+            val n = stripped.toBigIntegerExact().toInt()
+            if (n >= 0) return b.pow(n)
+        }
+        return BigDecimal.valueOf(Math.pow(b.toDouble(), e.toDouble()))
+    }
 
     protected operator fun CobolField.unaryMinus(): BigDecimal = this.decimal().negate()
     protected operator fun CobolField.unaryPlus(): BigDecimal = this.decimal()

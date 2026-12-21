@@ -430,4 +430,71 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("val C by pic(\"X(4)\")"), kt)
         assertTrue(kt.contains("if (NUM_GRP.isEqualTo(\"0123\"))"), kt)
     }
+
+    @Test
+    fun classSignSwitchesPowerAndAbbreviatedRelations() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. COND-FEAT.
+            |       ENVIRONMENT DIVISION.
+            |       CONFIGURATION SECTION.
+            |       SPECIAL-NAMES.
+            |           SWITCH-1 IS SW-1
+            |               ON STATUS IS SW1-ON
+            |               OFF STATUS IS SW1-OFF
+            |           CLASS HEX-AD IS 66 THRU 69
+            |           CLASS LETTERS-AD IS "A" THROUGH "D".
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  A     PIC S9(3) VALUE 5.
+            |       77  B     PIC S9(3) VALUE 2.
+            |       77  TXT   PIC X(4)  VALUE "ABCD".
+            |       77  FLAG  PIC 9     VALUE 1.
+            |           88  FLAG-OK VALUE 1.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           SET SW-1 TO ON.
+            |           IF TXT IS HEX-AD AND TXT IS ALPHABETIC-UPPER
+            |               DISPLAY "CLS"
+            |           END-IF.
+            |           IF 9 ** B + (10 - 5) IS POSITIVE AND ZERO - B IS NEGATIVE
+            |               DISPLAY "SIGN"
+            |           END-IF.
+            |           IF A = 1 OR 2 AND 5
+            |               DISPLAY "PREC"
+            |           END-IF.
+            |           IF A = 1 OR NOT GREATER THAN 5 AND 6
+            |               DISPLAY "OP"
+            |           END-IF.
+            |           IF NOT A < 1 OR 2
+            |               DISPLAY "NOT"
+            |           END-IF.
+            |           IF A = 5 AND NOT FLAG-OK AND SW1-ON
+            |               DISPLAY "COND"
+            |           END-IF.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("private val HEX_AD = cobolClass(alphabetThru(66, 69))"), kt)
+        assertTrue(
+            kt.contains("private val LETTERS_AD = cobolClass(alphabetThru(\"A\", \"D\"))"),
+            kt,
+        )
+        assertTrue(kt.contains("private val SW1_ON: Boolean get() = switchState(\"SWITCH-1\")"), kt)
+        assertTrue(
+            kt.contains("private val SW1_OFF: Boolean get() = !switchState(\"SWITCH-1\")"),
+            kt,
+        )
+        assertTrue(kt.contains("setSwitch(\"SWITCH-1\", true)"), kt)
+        assertTrue(kt.contains("if ((TXT.isInClass(HEX_AD) && TXT.isAlphabeticUpper()))"), kt)
+        assertTrue(kt.contains("if ((pow(9, B) + 10 - 5 > 0 && ZEROS - B < 0))"), kt)
+        assertTrue(
+            kt.contains("if ((A.isEqualTo(1) || (A.isEqualTo(2) && A.isEqualTo(5))))"),
+            kt,
+        )
+        assertTrue(kt.contains("if ((A.isEqualTo(1) || (A <= 5 && A <= 6)))"), kt)
+        assertTrue(kt.contains("if ((!(A < 1) || A < 2))"), kt)
+        assertTrue(kt.contains("if (((A.isEqualTo(5) && !FLAG_OK) && SW1_ON))"), kt)
+    }
 }

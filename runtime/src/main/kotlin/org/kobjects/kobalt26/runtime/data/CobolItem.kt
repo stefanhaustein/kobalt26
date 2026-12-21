@@ -195,6 +195,39 @@ abstract class CobolItem : Comparable<CobolItem> {
 
     open fun isEqualTo(other: AllLiteral): Boolean = compareTo(other) == 0
 
+    open fun isNumeric(): Boolean {
+        ensureBound()
+        if (byteLength == 0) return false
+        for (i in 0 until byteLength) {
+            if (!encoding.isUnsignedDigit(buffer[absoluteOffset + i])) return false
+        }
+        return true
+    }
+
+    fun isAlphabetic(): Boolean {
+        val text = rawText()
+        return text.isNotEmpty() && text.all { it in 'A'..'Z' || it in 'a'..'z' || it == ' ' }
+    }
+
+    fun isAlphabeticLower(): Boolean {
+        val text = rawText()
+        return text.isNotEmpty() && text.all { it in 'a'..'z' || it == ' ' }
+    }
+
+    fun isAlphabeticUpper(): Boolean {
+        val text = rawText()
+        return text.isNotEmpty() && text.all { it in 'A'..'Z' || it == ' ' }
+    }
+
+    fun isInClass(allowed: BooleanArray): Boolean {
+        ensureBound()
+        if (byteLength == 0) return false
+        for (i in 0 until byteLength) {
+            if (!allowed[buffer[absoluteOffset + i].toInt() and 0xFF]) return false
+        }
+        return true
+    }
+
     fun slice(start: Int, length: Int? = null): CobolField {
         ensureBound()
         require(start >= 1 && start <= byteLength) {

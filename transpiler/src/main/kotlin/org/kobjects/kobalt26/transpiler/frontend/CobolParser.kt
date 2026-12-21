@@ -7,7 +7,9 @@ import org.kobjects.kobalt26.transpiler.ir.DataItemIr
 import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FileOrgIr
 import org.kobjects.kobalt26.transpiler.ir.FileSelectIr
+import org.kobjects.kobalt26.transpiler.ir.SwitchIr
 import org.kobjects.kobalt26.transpiler.ir.SymbolResolver
+import org.kobjects.kobalt26.transpiler.ir.UserClassIr
 import org.kobjects.parsek.tokenizer.Scanner
 
 class CobolParser(
@@ -19,18 +21,42 @@ class CobolParser(
     private val dataParser = DataDivisionParser(scanner, copybookResolver, fixedFormat)
     private val procParser = ProcedureDivisionParser(scanner, exprParser)
 
+    private data class EnvDivisionResult(
+        val fileSelects: List<FileSelectIr> = emptyList(),
+        val collatingAlphabet: List<AlphabetEntryIr>? = null,
+        val userClasses: List<UserClassIr> = emptyList(),
+        val switches: List<SwitchIr> = emptyList(),
+    )
+
     fun parseProgram(): CobolProgramIr {
         val programId = parseIdentificationDivision()
-        val (fileSelects, collatingAlphabet) = if (scanner.isWord("ENVIRONMENT")) {
+        val env = if (scanner.isWord("ENVIRONMENT")) {
             parseEnvironmentDivision()
         } else {
-            emptyList<FileSelectIr>() to null
+            EnvDivisionResult()
         }
         val (fileDescs, workingStorage, linkageSection) = if (scanner.isWord("DATA")) {
             dataParser.parseDataDivision()
         } else {
             Triple(emptyList(), emptyList(), emptyList())
         }
+        val conditionNames = mutableSetOf<String>()
+        fun collectConditions(items: List<DataItemIr>) {
+            for (item in items) {
+                if (item.isCondition) conditionNames.add(item.name)
+                collectConditions(item.children)
+            }
+        }
+        for (fd in fileDescs) collectConditions(fd.recordItems)
+        collectConditions(workingStorage)
+        collectConditions(linkageSection)
+        for (sw in env.switches) {
+            sw.onStatusName?.let(conditionNames::add)
+            sw.offStatusName?.let(conditionNames::add)
+        }
+        val classNames = env.userClasses.mapTo(mutableSetOf()) { it.name }
+        exprParser.configure(conditionNames, classNames)
+
         val (usingParams, paragraphs) = if (scanner.isWord("PROCEDURE")) {
             procParser.parseProcedureDivision()
         } else {
@@ -38,13 +64,15 @@ class CobolParser(
         }
         val raw = CobolProgramIr(
             programId = programId,
-            fileSelects = fileSelects,
+            fileSelects = env.fileSelects,
             fileDescs = fileDescs,
             dataItems = workingStorage,
             linkageItems = linkageSection,
             usingParams = usingParams,
             paragraphs = paragraphs,
-            programCollatingAlphabet = collatingAlphabet,
+            programCollatingAlphabet = env.collatingAlphabet,
+            userClasses = env.userClasses,
+            switches = env.switches,
         )
         return SymbolResolver(raw).resolve()
     }
@@ -69,20 +97,22 @@ class CobolParser(
         return id
     }
 
-    private fun parseEnvironmentDivision(): Pair<List<FileSelectIr>, List<AlphabetEntryIr>?> {
+    private fun parseEnvironmentDivision(): EnvDivisionResult {
         scanner.consume("ENVIRONMENT")
         scanner.consume("DIVISION")
         scanner.consume(".")
         val selects = mutableListOf<FileSelectIr>()
         var collatingName: String? = null
         val alphabets = mutableMapOf<String, List<AlphabetEntryIr>?>()
+        val userClasses = mutableListOf<UserClassIr>()
+        val switches = mutableListOf<SwitchIr>()
         while (!scanner.eof && !scanner.isWord("DATA") && !scanner.isWord("PROCEDURE")) {
             when {
                 scanner.isWord("OBJECT-COMPUTER") -> {
                     collatingName = parseObjectComputer() ?: collatingName
                 }
                 scanner.isWord("SPECIAL-NAMES") -> {
-                    parseSpecialNames(alphabets)
+                    parseSpecialNames(alphabets, userClasses, switches)
                 }
                 scanner.isWord("INPUT-OUTPUT") -> {
                     scanner.consume("INPUT-OUTPUT")
@@ -99,7 +129,12 @@ class CobolParser(
                 else -> scanner.consume()
             }
         }
-        return selects to collatingName?.let { alphabets[it] }
+        return EnvDivisionResult(
+            fileSelects = selects,
+            collatingAlphabet = collatingName?.let { alphabets[it] },
+            userClasses = userClasses,
+            switches = switches,
+        )
     }
 
     private fun parseObjectComputer(): String? {
@@ -120,25 +155,89 @@ class CobolParser(
         return collatingName
     }
 
-    private fun parseSpecialNames(alphabets: MutableMap<String, List<AlphabetEntryIr>?>) {
+    private fun parseSpecialNames(
+        alphabets: MutableMap<String, List<AlphabetEntryIr>?>,
+        userClasses: MutableList<UserClassIr>,
+        switches: MutableList<SwitchIr>,
+    ) {
         scanner.consume("SPECIAL-NAMES")
         scanner.consume(".")
         while (!scanner.eof && !scanner.isSymbol(".") && !isEnvHeaderStart()) {
-            if (scanner.tryConsume("ALPHABET")) {
-                val name = scanner.consume(CobolTokenType.WORD).text
-                scanner.tryConsume("IS")
-                alphabets[name] = parseAlphabetSpec()
-            } else {
-                scanner.consume()
+            when {
+                scanner.tryConsume("ALPHABET") -> {
+                    val name = scanner.consume(CobolTokenType.WORD).text
+                    scanner.tryConsume("IS")
+                    alphabets[name] = parseAlphabetSpec()
+                }
+                scanner.tryConsume("CLASS") -> {
+                    val name = scanner.consume(CobolTokenType.WORD).text
+                    scanner.tryConsume("IS")
+                    userClasses.add(UserClassIr(name, parseAlphabetEntries(allowAlso = false)))
+                }
+                scanner.tryConsume("CURRENCY") -> {
+                    scanner.tryConsume("SIGN")
+                    scanner.tryConsume("IS")
+                    if (!scanner.eof && !scanner.isSymbol(".")) scanner.consume()
+                }
+                scanner.tryConsume("DECIMAL-POINT") -> {
+                    scanner.tryConsume("IS")
+                    scanner.tryConsume("COMMA")
+                }
+                scanner.current.type == CobolTokenType.WORD && looksLikeSwitchClause() -> {
+                    switches.add(parseSwitchClause())
+                }
+                else -> scanner.consume()
             }
         }
         scanner.tryConsume(".")
+    }
+
+    private fun looksLikeSwitchClause(): Boolean {
+        val name = scanner.current.text
+        if (name in SPECIAL_NAMES_KEYWORDS) return false
+        if (name.startsWith("SWITCH")) return true
+        val l1 = scanner.lookAhead(1).text
+        if (l1 == "ON" || l1 == "OFF") return true
+        if (l1 == "IS") {
+            val l3 = scanner.lookAhead(3).text
+            if (l3 == "ON" || l3 == "OFF") return true
+        }
+        val l2 = scanner.lookAhead(2).text
+        return l2 == "ON" || l2 == "OFF"
+    }
+
+    private fun parseSwitchClause(): SwitchIr {
+        val sysName = scanner.consume(CobolTokenType.WORD).text
+        var mnemonic: String? = null
+        var onStatus: String? = null
+        var offStatus: String? = null
+        if (scanner.tryConsume("IS")) {
+            mnemonic = scanner.consume(CobolTokenType.WORD).text
+        } else if (scanner.current.type == CobolTokenType.WORD
+            && !scanner.isWordIn("ON", "OFF")
+            && scanner.current.text !in SPECIAL_NAMES_KEYWORDS
+            && scanner.lookAhead(1).text in setOf("ON", "OFF")
+        ) {
+            mnemonic = scanner.consume(CobolTokenType.WORD).text
+        }
+        while (scanner.isWordIn("ON", "OFF")) {
+            val isOn = scanner.consume().text == "ON"
+            scanner.tryConsume("STATUS")
+            scanner.tryConsume("IS")
+            val statusName = scanner.consume(CobolTokenType.WORD).text
+            if (isOn) onStatus = statusName else offStatus = statusName
+        }
+        return SwitchIr(sysName, mnemonic, onStatus, offStatus)
     }
 
     private fun parseAlphabetSpec(): List<AlphabetEntryIr>? {
         if (scanner.tryConsumeAny("NATIVE", "STANDARD-1", "STANDARD-2", "EBCDIC")) {
             return null
         }
+        return parseAlphabetEntries(allowAlso = true)
+    }
+
+    private fun parseAlphabetEntries(allowAlso: Boolean): List<AlphabetEntryIr> {
         val entries = mutableListOf<AlphabetEntryIr>()
         while (!scanner.eof && isAlphabetAtomStart()) {
             val first = parseAlphabetAtom()
@@ -147,7 +246,7 @@ class CobolParser(
                     val second = parseAlphabetAtom()
                     entries.add(AlphabetEntryIr.Range(first, second))
                 }
-                scanner.isWord("ALSO") -> {
+                allowAlso && scanner.isWord("ALSO") -> {
                     val group = mutableListOf(first)
                     while (scanner.tryConsume("ALSO")) {
                         group.add(parseAlphabetAtom())
@@ -235,6 +334,11 @@ class CobolParser(
     }
 
     companion object {
+        private val SPECIAL_NAMES_KEYWORDS = setOf(
+            "ALPHABET", "CLASS", "CURRENCY", "DECIMAL-POINT", "SYMBOLIC", "CHARACTERS",
+            "ON", "OFF", "STATUS", "IS", "ARE", "IN",
+        )
+
         fun parse(
             source: String,
             fixedFormat: Boolean = true,

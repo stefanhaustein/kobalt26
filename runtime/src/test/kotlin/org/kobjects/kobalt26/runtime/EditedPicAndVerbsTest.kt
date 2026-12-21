@@ -11,6 +11,7 @@ import org.kobjects.kobalt26.runtime.data.SignMode
 import org.kobjects.kobalt26.runtime.data.ZEROS
 import org.kobjects.kobalt26.runtime.data.allOf
 import org.kobjects.kobalt26.runtime.encoding.CobolEncoding
+import org.kobjects.kobalt26.runtime.encoding.alphabetThru
 import org.kobjects.kobalt26.runtime.encoding.also
 import org.kobjects.kobalt26.runtime.ops.InspectMode
 import org.kobjects.kobalt26.runtime.ops.StringPart
@@ -457,5 +458,65 @@ class EditedPicAndVerbsTest {
 
         SignedStringOpsProg().run()
         assertEquals("4|-9193|919L|919L|9|9L\n", out.toString())
+    }
+
+    @Test
+    fun classConditionsSwitchesAndExponentiation() {
+        val out = StringBuilder()
+
+        class ClassSwitchPowProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val NUM_U by pic("9(4)", value = 1234)
+            val NUM_S by pic("S9(4)", value = -1234)
+            val NUM_LS by pic("S9(4)", value = -42, signMode = SignMode.LEADING_SEPARATE)
+            val NUM_P by pic("S9(4)", usage = COMP_3, value = -99)
+            val BAD_NUM by pic("X(4)", value = "12A4")
+            val ALPHA_U by pic("X(5)", value = "AB CD")
+            val ALPHA_L by pic("X(5)", value = "ab cd")
+            val ALPHA_M by pic("X(5)", value = "Ab Cd")
+            val CLS_AD = cobolClass(alphabetThru(66, 69))
+            val CLS_DA = cobolClass(alphabetThru("D", "A"))
+            val VAL_AD by pic("X(5)", value = "ADCBA")
+            val VAL_AE by pic("X(5)", value = "ADCBE")
+            val TWO by pic("9", value = 2)
+
+            private val ON_SW1: Boolean get() = switchState("SWITCH-1")
+            private val OFF_SW1: Boolean get() = !switchState("SWITCH-1")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                val before = "$ON_SW1/$OFF_SW1"
+                setSwitch("SWITCH-1", false)
+                val after = "$ON_SW1/$OFF_SW1"
+                val flags = listOf(
+                    NUM_U.isNumeric(),
+                    NUM_S.isNumeric(),
+                    NUM_LS.isNumeric(),
+                    NUM_P.isNumeric(),
+                    !BAD_NUM.isNumeric(),
+                    ALPHA_U.isAlphabetic(),
+                    ALPHA_U.isAlphabeticUpper(),
+                    !ALPHA_U.isAlphabeticLower(),
+                    ALPHA_L.isAlphabeticLower(),
+                    !ALPHA_L.isAlphabeticUpper(),
+                    ALPHA_M.isAlphabetic(),
+                    !ALPHA_M.isAlphabeticUpper(),
+                    VAL_AD.isInClass(CLS_AD),
+                    VAL_AD.isInClass(CLS_DA),
+                    !VAL_AE.isInClass(CLS_AD),
+                    (pow(9, TWO) + (180 - 90)).isEqualTo(171),
+                    (ZEROS - TWO) < 0,
+                ).joinToString("") { if (it) "T" else "F" }
+                display(before, "|", after, "|", flags)
+                stopRun()
+            }
+        }
+
+        val prog = ClassSwitchPowProg()
+        prog.setSwitch("SWITCH-1", true)
+        prog.run()
+        assertEquals("true/false|false/true|TTTTTTTTTTTTTTTTT\n", out.toString())
     }
 }

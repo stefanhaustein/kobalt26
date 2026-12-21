@@ -118,6 +118,21 @@ class KotlinEmitter(
             val idxProp = IdentifierMapper.toKotlinIdentifier(idxName)
             body.line("val $idxProp by cobolIndex()")
         }
+        for (uc in program.userClasses) {
+            val prop = IdentifierMapper.toKotlinIdentifier(uc.name)
+            body.line("private val $prop = cobolClass(${renderAlphabetEntries(uc.entries)})")
+        }
+        for (sw in program.switches) {
+            val sysLit = "\"${escapeKotlinString(sw.systemName)}\""
+            sw.onStatusName?.let { onName ->
+                val prop = IdentifierMapper.toKotlinIdentifier(onName)
+                body.line("private val $prop: Boolean get() = switchState($sysLit)")
+            }
+            sw.offStatusName?.let { offName ->
+                val prop = IdentifierMapper.toKotlinIdentifier(offName)
+                body.line("private val $prop: Boolean get() = !switchState($sysLit)")
+            }
+        }
         if (program.usingParams.isNotEmpty()) {
             useImport("org.kobjects.kobalt26.runtime.data.CobolItem")
             val refs = program.usingParams.joinToString(", ") {
@@ -129,6 +144,8 @@ class KotlinEmitter(
         val hasData = program.fileDescs.isNotEmpty()
             || program.dataItems.isNotEmpty()
             || program.linkageItems.isNotEmpty()
+            || program.userClasses.isNotEmpty()
+            || program.switches.isNotEmpty()
         if (hasData && program.paragraphs.isNotEmpty()) {
             body.line()
         }
@@ -407,8 +424,11 @@ class KotlinEmitter(
         is ValueSpecIr.ConditionValues -> error("Unexpected nested ConditionValues")
     }
 
-    private fun renderAlphabetEncoding(entries: List<AlphabetEntryIr>): String {
-        val args = entries.joinToString(", ") { entry ->
+    private fun renderAlphabetEncoding(entries: List<AlphabetEntryIr>): String =
+        "encoding.withAlphabet(${renderAlphabetEntries(entries)})"
+
+    private fun renderAlphabetEntries(entries: List<AlphabetEntryIr>): String =
+        entries.joinToString(", ") { entry ->
             when (entry) {
                 is AlphabetEntryIr.Single -> renderAlphabetAtom(entry.atom)
                 is AlphabetEntryIr.Range -> {
@@ -422,8 +442,6 @@ class KotlinEmitter(
                 }
             }
         }
-        return "encoding.withAlphabet($args)"
-    }
 
     private fun renderAlphabetAtom(atom: AlphabetAtomIr): String = when (atom) {
         is AlphabetAtomIr.Literal -> "\"${escapeKotlinString(atom.text)}\""

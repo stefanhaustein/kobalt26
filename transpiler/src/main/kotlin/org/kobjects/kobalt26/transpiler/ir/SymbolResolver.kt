@@ -15,6 +15,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
     private val tableIndices = mutableMapOf<List<String>, List<String>>()
     private val allIndices = mutableListOf<String>()
     private val mutableConditions = mutableSetOf<List<String>>()
+    private val switchSystemNameByAlias: Map<String, String>
 
     private val disambiguatedFileDescs: List<FileDescIr>
     private val disambiguatedDataItems: List<DataItemIr>
@@ -23,6 +24,23 @@ class SymbolResolver(private val program: CobolProgramIr) {
     init {
         val topUsed = mutableSetOf<String>()
         for (sel in program.fileSelects) topUsed.add(sel.fileName)
+        for (uc in program.userClasses) topUsed.add(uc.name)
+        val switchAliases = mutableMapOf<String, String>()
+        for (sw in program.switches) {
+            switchAliases[sw.systemName] = sw.systemName
+            sw.mnemonicName?.let { switchAliases[it] = sw.systemName }
+            sw.onStatusName?.let { name ->
+                topUsed.add(name)
+                val path = listOf(name)
+                entriesByName.getOrPut(name) { mutableListOf() }.add(SymbolEntry(path, path))
+            }
+            sw.offStatusName?.let { name ->
+                topUsed.add(name)
+                val path = listOf(name)
+                entriesByName.getOrPut(name) { mutableListOf() }.add(SymbolEntry(path, path))
+            }
+        }
+        switchSystemNameByAlias = switchAliases
         collectTopLevelReserved(program.fileDescs.flatMap { it.recordItems }, topUsed)
         collectTopLevelReserved(program.dataItems, topUsed)
         collectTopLevelReserved(program.linkageItems, topUsed)
@@ -198,6 +216,8 @@ class SymbolResolver(private val program: CobolProgramIr) {
         is ExprIr.Ref -> ExprIr.Ref(resolveRef(expr.ref))
         is ExprIr.BoolLit, is LiteralIr -> expr
         is ExprIr.Unary -> expr.copy(operand = resolveExpr(expr.operand))
+        is ExprIr.ClassTest -> expr.copy(target = resolveExpr(expr.target))
+        is ExprIr.UserClassTest -> expr.copy(target = resolveExpr(expr.target))
         is ExprIr.Binary -> {
             val left = resolveExpr(expr.left)
             val right = resolveExpr(expr.right)
@@ -275,6 +295,13 @@ class SymbolResolver(private val program: CobolProgramIr) {
             for (r in resolved) mutableConditions.add(r.resolvedPath)
             stmt.copy(targets = resolved)
         }
+        is StatementIr.SetSwitch -> stmt.copy(
+            updates = stmt.updates.map { (name, isOn) ->
+                val sysName = switchSystemNameByAlias[name]
+                    ?: throw IllegalArgumentException("Unresolved COBOL switch '$name'")
+                sysName to isOn
+            },
+        )
         is StatementIr.SetIndex -> stmt.copy(
             indices = stmt.indices.map(::resolveRef),
             value = resolveExpr(stmt.value),

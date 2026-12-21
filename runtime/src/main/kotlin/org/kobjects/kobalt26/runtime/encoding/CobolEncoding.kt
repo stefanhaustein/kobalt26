@@ -83,6 +83,30 @@ class CobolEncoding(
         }
     }
 
+    fun isUnsignedDigit(byte: Byte): Boolean {
+        val u = byte.toInt() and 0xFF
+        return when (zonedSign) {
+            ZonedSignConvention.EBCDIC -> (u and 0xF0) == 0xF0 && (u and 0x0F) in 0..9
+            ZonedSignConvention.ASCII_IBM, ZonedSignConvention.ASCII_MF -> u in 0x30..0x39
+        }
+    }
+
+    fun isSignedDigit(byte: Byte): Boolean {
+        val u = byte.toInt() and 0xFF
+        return when (zonedSign) {
+            ZonedSignConvention.EBCDIC -> {
+                val zone = u and 0xF0
+                (u and 0x0F) in 0..9 && (zone == 0xC0 || zone == 0xD0 || zone == 0xF0
+                    || zone == 0xA0 || zone == 0xE0)
+            }
+            ZonedSignConvention.ASCII_IBM -> {
+                val ch = u.toChar()
+                ch in '0'..'9' || ch == '{' || ch in 'A'..'I' || ch == '}' || ch in 'J'..'R'
+            }
+            ZonedSignConvention.ASCII_MF -> u in 0x30..0x39 || u in 0x70..0x79
+        }
+    }
+
     fun decodeUnsignedDigit(byte: Byte): Int {
         val u = byte.toInt() and 0xFF
         val d = when (zonedSign) {
@@ -161,25 +185,45 @@ class CobolEncoding(
         return 0
     }
 
+    private fun resolveAlphabetByte(item: Any): Int = when (item) {
+        is Int -> {
+            require(item in 1..256) { "ALPHABET/CLASS ordinal out of range 1..256: $item" }
+            item - 1
+        }
+        is String -> {
+            val encoded = encode(item)
+            require(encoded.size == 1) { "Expected 1-char ALPHABET/CLASS item, got '$item'" }
+            encoded[0].toInt() and 0xFF
+        }
+        is FigurativeConstant -> fillByte(item, native = true).toInt() and 0xFF
+        else -> throw IllegalArgumentException("Unsupported ALPHABET/CLASS item: $item")
+    }
+
+    fun buildClassSet(vararg entries: Any): BooleanArray {
+        val allowed = BooleanArray(256)
+        for (entry in entries) {
+            when (entry) {
+                is AlphabetThru -> {
+                    val start = resolveAlphabetByte(entry.from)
+                    val end = resolveAlphabetByte(entry.to)
+                    val lo = minOf(start, end)
+                    val hi = maxOf(start, end)
+                    for (b in lo..hi) allowed[b] = true
+                }
+                is String -> {
+                    for (b in encode(entry)) allowed[b.toInt() and 0xFF] = true
+                }
+                else -> allowed[resolveAlphabetByte(entry)] = true
+            }
+        }
+        return allowed
+    }
+
     fun withAlphabet(vararg entries: Any): CobolEncoding {
         val ranks = IntArray(256) { -1 }
         var nextRank = 0
         var firstLowByte: Int? = null
         var lastHighByte: Int? = null
-
-        fun resolveSingleByte(item: Any): Int = when (item) {
-            is Int -> {
-                require(item in 1..256) { "ALPHABET ordinal out of range 1..256: $item" }
-                item - 1
-            }
-            is String -> {
-                val encoded = encode(item)
-                require(encoded.size == 1) { "Expected 1-char ALPHABET item, got '$item'" }
-                encoded[0].toInt() and 0xFF
-            }
-            is FigurativeConstant -> fillByte(item, native = true).toInt() and 0xFF
-            else -> throw IllegalArgumentException("Unsupported ALPHABET item: $item")
-        }
 
         fun assignByte(b: Int, rank: Int) {
             if (ranks[b] < 0) {
@@ -197,13 +241,13 @@ class CobolEncoding(
                         if (sub is String) {
                             for (b in encode(sub)) assignByte(b.toInt() and 0xFF, r)
                         } else {
-                            assignByte(resolveSingleByte(sub), r)
+                            assignByte(resolveAlphabetByte(sub), r)
                         }
                     }
                 }
                 is AlphabetThru -> {
-                    val start = resolveSingleByte(entry.from)
-                    val end = resolveSingleByte(entry.to)
+                    val start = resolveAlphabetByte(entry.from)
+                    val end = resolveAlphabetByte(entry.to)
                     val step = if (start <= end) 1 else -1
                     var b = start
                     while (true) {
@@ -215,7 +259,7 @@ class CobolEncoding(
                 is String -> {
                     for (b in encode(entry)) assignByte(b.toInt() and 0xFF, nextRank++)
                 }
-                else -> assignByte(resolveSingleByte(entry), nextRank++)
+                else -> assignByte(resolveAlphabetByte(entry), nextRank++)
             }
         }
         for (b in 0..255) {

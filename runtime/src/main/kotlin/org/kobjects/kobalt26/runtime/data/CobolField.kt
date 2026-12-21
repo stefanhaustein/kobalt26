@@ -241,6 +241,58 @@ class CobolField(
 
     fun isEqualTo(other: CobolIndex): Boolean = compareTo(other) == 0
 
+    override fun isNumeric(): Boolean {
+        ensureBound()
+        if (!pic.isNumeric) return super.isNumeric()
+        return when (pic.usage) {
+            Usage.COMP -> true
+            Usage.COMP_3 -> isValidComp3()
+            Usage.DISPLAY -> isValidDisplayNumeric()
+        }
+    }
+
+    private fun isValidDisplayNumeric(): Boolean {
+        if (!pic.signed) return super.isNumeric()
+        return when (pic.signMode) {
+            SignMode.TRAILING -> {
+                (0 until pic.totalDigits - 1).all {
+                    encoding.isUnsignedDigit(buffer[absoluteOffset + it])
+                } && encoding.isSignedDigit(buffer[absoluteOffset + pic.totalDigits - 1])
+            }
+            SignMode.LEADING -> {
+                encoding.isSignedDigit(buffer[absoluteOffset]) && (1 until pic.totalDigits).all {
+                    encoding.isUnsignedDigit(buffer[absoluteOffset + it])
+                }
+            }
+            SignMode.TRAILING_SEPARATE -> {
+                val sign = buffer[absoluteOffset + pic.totalDigits]
+                (sign == encoding.plusByte || sign == encoding.minusByte)
+                    && (0 until pic.totalDigits).all {
+                        encoding.isUnsignedDigit(buffer[absoluteOffset + it])
+                    }
+            }
+            SignMode.LEADING_SEPARATE -> {
+                val sign = buffer[absoluteOffset]
+                (sign == encoding.plusByte || sign == encoding.minusByte)
+                    && (0 until pic.totalDigits).all {
+                        encoding.isUnsignedDigit(buffer[absoluteOffset + 1 + it])
+                    }
+            }
+        }
+    }
+
+    private fun isValidComp3(): Boolean {
+        for (b in 0 until byteLength - 1) {
+            val raw = buffer[absoluteOffset + b].toInt() and 0xFF
+            if (((raw ushr 4) and 0x0F) !in 0..9 || (raw and 0x0F) !in 0..9) return false
+        }
+        val last = buffer[absoluteOffset + byteLength - 1].toInt() and 0xFF
+        val lastDigit = (last ushr 4) and 0x0F
+        val signNibble = last and 0x0F
+        if (lastDigit !in 0..9) return false
+        return if (pic.signed) signNibble in 0x0A..0x0F else signNibble == 0x0F
+    }
+
     operator fun plus(other: CobolField): BigDecimal = decimal().add(other.decimal())
     operator fun plus(other: Number): BigDecimal = decimal().add(other.toCobolDecimal())
 

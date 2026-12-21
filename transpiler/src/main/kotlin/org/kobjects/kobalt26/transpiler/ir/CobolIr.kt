@@ -44,6 +44,7 @@ enum class BinaryOpIr(val isComparison: Boolean = false) {
     SUB,
     MUL,
     DIV,
+    POW,
     EQ(isComparison = true),
     NEQ(isComparison = true),
     LT(isComparison = true),
@@ -52,6 +53,13 @@ enum class BinaryOpIr(val isComparison: Boolean = false) {
     GE(isComparison = true),
     AND,
     OR,
+}
+
+enum class BuiltinClassIr {
+    NUMERIC,
+    ALPHABETIC,
+    ALPHABETIC_LOWER,
+    ALPHABETIC_UPPER,
 }
 
 enum class SetIndexModeIr {
@@ -173,6 +181,8 @@ sealed interface ExprIr {
     data class BoolLit(val value: Boolean) : ExprIr
     data class Unary(val op: UnaryOpIr, val operand: ExprIr) : ExprIr
     data class Binary(val op: BinaryOpIr, val left: ExprIr, val right: ExprIr) : ExprIr
+    data class ClassTest(val target: ExprIr, val kind: BuiltinClassIr) : ExprIr
+    data class UserClassTest(val target: ExprIr, val className: String) : ExprIr
 }
 
 sealed interface LiteralIr : ExprIr, ValueSpecIr {
@@ -269,6 +279,7 @@ sealed interface StatementIr {
         override fun childStatementLists() = sizeError.statementLists()
     }
     data class SetTrue(val targets: List<FieldRefIr>) : StatementIr
+    data class SetSwitch(val updates: List<Pair<String, Boolean>>) : StatementIr
     data class SetIndex(
         val indices: List<FieldRefIr>,
         val mode: SetIndexModeIr,
@@ -380,6 +391,18 @@ sealed interface AlphabetEntryIr {
     data class Also(val atoms: List<AlphabetAtomIr>) : AlphabetEntryIr
 }
 
+data class UserClassIr(
+    val name: String,
+    val entries: List<AlphabetEntryIr>,
+)
+
+data class SwitchIr(
+    val systemName: String,
+    val mnemonicName: String? = null,
+    val onStatusName: String? = null,
+    val offStatusName: String? = null,
+)
+
 data class CobolProgramIr(
     val programId: String,
     val fileSelects: List<FileSelectIr> = emptyList(),
@@ -391,4 +414,6 @@ data class CobolProgramIr(
     val mutableConditions: Set<List<String>> = emptySet(),
     val indices: List<String> = emptyList(),
     val programCollatingAlphabet: List<AlphabetEntryIr>? = null,
+    val userClasses: List<UserClassIr> = emptyList(),
+    val switches: List<SwitchIr> = emptyList(),
 )

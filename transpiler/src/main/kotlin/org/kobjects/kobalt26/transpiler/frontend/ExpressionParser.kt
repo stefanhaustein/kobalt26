@@ -1,6 +1,7 @@
 package org.kobjects.kobalt26.transpiler.frontend
 
 import org.kobjects.kobalt26.transpiler.ir.BinaryOpIr
+import org.kobjects.kobalt26.transpiler.ir.BuiltinClassIr
 import org.kobjects.kobalt26.transpiler.ir.ExprIr
 import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FigurativeIr
@@ -14,6 +15,20 @@ import org.kobjects.parsek.tokenizer.Scanner
 internal class ExpressionParser(
     private val scanner: Scanner<CobolTokenType>,
 ) {
+    private data class RelationContext(
+        val subject: ExprIr,
+        val op: BinaryOpIr,
+    )
+
+    private var conditionNames: Set<String> = emptySet()
+    private var classNames: Set<String> = emptySet()
+    private var lastRel: RelationContext? = null
+
+    fun configure(conditionNames: Set<String>, classNames: Set<String>) {
+        this.conditionNames = conditionNames
+        this.classNames = classNames
+    }
+
     private val arithParser = PrattParser<Scanner<CobolTokenType>, Unit, ExprIr>(
         parsePrimary = { s, _ -> parsePrimaryExpr(s) },
         buildUnary = { _, _, op, operand ->
@@ -25,115 +40,234 @@ internal class ExpressionParser(
                 "-" -> BinaryOpIr.SUB
                 "*" -> BinaryOpIr.MUL
                 "/" -> BinaryOpIr.DIV
+                "**" -> BinaryOpIr.POW
                 else -> error("Unexpected arithmetic operator '$op'")
             }
             ExprIr.Binary(binOp, left, right)
         },
         Operator.Infix(1, "+", "-"),
         Operator.Infix(2, "*", "/"),
-        Operator.Prefix(3, "+", "-"),
+        Operator.Infix(3, "**"),
+        Operator.Prefix(4, "+", "-"),
     )
 
-    fun parseExpr(): ExprIr = parseOrExpr()
+    fun parseExpr(): ExprIr {
+        val saved = lastRel
+        lastRel = null
+        return try {
+            parseOrExpr(inParens = false)
+        } finally {
+            lastRel = saved
+        }
+    }
 
-    private fun parseOrExpr(): ExprIr {
-        var left = parseAndExpr()
-        while (scanner.tryConsume("OR")) {
-            left = ExprIr.Binary(BinaryOpIr.OR, left, parseAndExpr())
+    private fun parseParenExpr(): ExprIr {
+        val saved = lastRel
+        val inner = parseOrExpr(inParens = true)
+        if (!isBooleanExpr(inner)) {
+            lastRel = saved
+        }
+        return inner
+    }
+
+    private fun parseOrExpr(inParens: Boolean): ExprIr {
+        var left = parseAndExpr(inParens)
+        if (scanner.isWord("OR")) {
+            left = expandIfAbbrevObject(left)
+            while (scanner.tryConsume("OR")) {
+                left = ExprIr.Binary(BinaryOpIr.OR, left, parseAndExpr(inParens = false))
+            }
         }
         return left
     }
 
-    private fun parseAndExpr(): ExprIr {
-        var left = parseNotExpr()
-        while (scanner.tryConsume("AND")) {
-            left = ExprIr.Binary(BinaryOpIr.AND, left, parseNotExpr())
+    private fun parseAndExpr(inParens: Boolean): ExprIr {
+        var left = parseNotExpr(inParens)
+        if (scanner.isWord("AND")) {
+            left = expandIfAbbrevObject(left)
+            while (scanner.tryConsume("AND")) {
+                left = ExprIr.Binary(BinaryOpIr.AND, left, parseNotExpr(inParens = false))
+            }
         }
         return left
     }
 
-    private fun parseNotExpr(): ExprIr {
+    private fun parseNotExpr(inParens: Boolean): ExprIr {
+        val rel = lastRel
+        if (rel != null) {
+            val abbrevOp = tryParseLeadingRelationalOp()
+            if (abbrevOp != null) {
+                val right = arithParser.parseExpression(scanner, Unit)
+                lastRel = RelationContext(rel.subject, abbrevOp)
+                return ExprIr.Binary(abbrevOp, rel.subject, right)
+            }
+        }
         if (scanner.tryConsume("NOT")) {
-            return ExprIr.Unary(UnaryOpIr.NOT, parseNotExpr())
+            return ExprIr.Unary(UnaryOpIr.NOT, parseNotExpr(inParens = false))
         }
-        return parseComparisonExpr()
+        return parseComparisonExpr(inParens)
     }
 
-    private fun parseComparisonExpr(): ExprIr {
+    private fun parseComparisonExpr(inParens: Boolean): ExprIr {
         val left = arithParser.parseExpression(scanner, Unit)
-        val op = tryParseRelationalOp() ?: return left
-        val right = arithParser.parseExpression(scanner, Unit)
-        return ExprIr.Binary(op, left, right)
+        tryParsePostfixCondition(left)?.let { return it }
+        if (isBooleanExpr(left)) {
+            if (left is ExprIr.Ref || left is ExprIr.BoolLit) {
+                lastRel = null
+            }
+            return left
+        }
+        return if (inParens) left else expandIfAbbrevObject(left)
     }
 
-    private fun tryParseRelationalOp(): BinaryOpIr? {
+    private fun expandIfAbbrevObject(expr: ExprIr): ExprIr {
+        val rel = lastRel ?: return expr
+        if (isBooleanExpr(expr)) return expr
+        return ExprIr.Binary(rel.op, rel.subject, expr)
+    }
+
+    private fun isBooleanExpr(expr: ExprIr): Boolean = when (expr) {
+        is ExprIr.BoolLit,
+        is ExprIr.ClassTest,
+        is ExprIr.UserClassTest,
+        -> true
+        is ExprIr.Unary -> expr.op == UnaryOpIr.NOT
+        is ExprIr.Binary -> expr.op.isComparison
+            || expr.op == BinaryOpIr.AND
+            || expr.op == BinaryOpIr.OR
+        is ExprIr.Ref -> expr.ref.name in conditionNames
+        is LiteralIr -> false
+    }
+
+    private fun tryParseLeadingRelationalOp(): BinaryOpIr? {
+        if (scanner.isWord("IS")) {
+            scanner.consume("IS")
+            val negated = scanner.tryConsume("NOT")
+            val base = tryParseBaseRelationalOp()
+                ?: throw scanner.exception(
+                    "Expected relational operator after IS, got '${scanner.current.text}'"
+                )
+            return if (negated) negateRelationalOp(base) else base
+        }
+        if (scanner.isWord("NOT") && looksLikeRelationalAfterNot()) {
+            scanner.consume("NOT")
+            val base = requireNotNull(tryParseBaseRelationalOp())
+            return negateRelationalOp(base)
+        }
+        return tryParseBaseRelationalOp()
+    }
+
+    private fun tryParsePostfixCondition(left: ExprIr): ExprIr? {
         val hadIs = scanner.tryConsume("IS")
-        val negated = if (scanner.isWord("NOT") && looksLikeRelationalAfterNot()) {
+        val negated = if (scanner.isWord("NOT") && (hadIs || looksLikeConditionAfterNot())) {
             scanner.consume("NOT")
             true
         } else {
             false
         }
-        val baseOp = when {
-            scanner.tryConsume("=") -> BinaryOpIr.EQ
-            scanner.tryConsume("<>") -> BinaryOpIr.NEQ
-            scanner.tryConsume("<=") -> BinaryOpIr.LE
-            scanner.tryConsume(">=") -> BinaryOpIr.GE
-            scanner.tryConsume("<") -> BinaryOpIr.LT
-            scanner.tryConsume(">") -> BinaryOpIr.GT
-            scanner.tryConsume("EQUAL") -> {
-                scanner.tryConsume("TO")
-                BinaryOpIr.EQ
-            }
-            scanner.tryConsume("GREATER") -> {
-                scanner.tryConsume("THAN")
-                if (scanner.tryConsume("OR")) {
-                    scanner.consume("EQUAL")
-                    scanner.tryConsume("TO")
-                    BinaryOpIr.GE
-                } else {
-                    BinaryOpIr.GT
-                }
-            }
-            scanner.tryConsume("LESS") -> {
-                scanner.tryConsume("THAN")
-                if (scanner.tryConsume("OR")) {
-                    scanner.consume("EQUAL")
-                    scanner.tryConsume("TO")
-                    BinaryOpIr.LE
-                } else {
-                    BinaryOpIr.LT
-                }
-            }
-            else -> {
-                if (hadIs) {
-                    throw scanner.exception(
-                        "Expected relational operator after IS, got '${scanner.current.text}'"
-                    )
-                }
-                return null
-            }
+        tryParseBaseRelationalOp()?.let { baseOp ->
+            val op = if (negated) negateRelationalOp(baseOp) else baseOp
+            val right = arithParser.parseExpression(scanner, Unit)
+            lastRel = RelationContext(left, op)
+            return ExprIr.Binary(op, left, right)
         }
-        if (!negated) return baseOp
-        return when (baseOp) {
-            BinaryOpIr.EQ -> BinaryOpIr.NEQ
-            BinaryOpIr.NEQ -> BinaryOpIr.EQ
-            BinaryOpIr.LT -> BinaryOpIr.GE
-            BinaryOpIr.LE -> BinaryOpIr.GT
-            BinaryOpIr.GT -> BinaryOpIr.LE
-            BinaryOpIr.GE -> BinaryOpIr.LT
-            else -> baseOp
+        tryParseSignOp(negated)?.let { op ->
+            lastRel = null
+            return ExprIr.Binary(op, left, LiteralIr.NumberLit("0"))
         }
+        tryParseBuiltinClass()?.let { kind ->
+            lastRel = null
+            val test: ExprIr = ExprIr.ClassTest(left, kind)
+            return if (negated) ExprIr.Unary(UnaryOpIr.NOT, test) else test
+        }
+        if (scanner.current.type == CobolTokenType.WORD && scanner.current.text in classNames) {
+            val clsName = scanner.consume().text
+            lastRel = null
+            val test: ExprIr = ExprIr.UserClassTest(left, clsName)
+            return if (negated) ExprIr.Unary(UnaryOpIr.NOT, test) else test
+        }
+        if (hadIs) {
+            throw scanner.exception(
+                "Expected condition after IS, got '${scanner.current.text}'"
+            )
+        }
+        return null
     }
 
-    private fun looksLikeRelationalAfterNot(): Boolean {
-        val next = scanner.lookAhead(1).text
-        return next in setOf("=", "<>", "<", "<=", ">", ">=", "EQUAL", "GREATER", "LESS")
+    private fun tryParseBaseRelationalOp(): BinaryOpIr? = when {
+        scanner.tryConsume("=") -> BinaryOpIr.EQ
+        scanner.tryConsume("<>") -> BinaryOpIr.NEQ
+        scanner.tryConsume("<=") -> BinaryOpIr.LE
+        scanner.tryConsume(">=") -> BinaryOpIr.GE
+        scanner.tryConsume("<") -> BinaryOpIr.LT
+        scanner.tryConsume(">") -> BinaryOpIr.GT
+        scanner.tryConsume("EQUAL") -> {
+            scanner.tryConsume("TO")
+            BinaryOpIr.EQ
+        }
+        scanner.tryConsume("GREATER") -> {
+            scanner.tryConsume("THAN")
+            if (scanner.tryConsume("OR")) {
+                scanner.consume("EQUAL")
+                scanner.tryConsume("TO")
+                BinaryOpIr.GE
+            } else {
+                BinaryOpIr.GT
+            }
+        }
+        scanner.tryConsume("LESS") -> {
+            scanner.tryConsume("THAN")
+            if (scanner.tryConsume("OR")) {
+                scanner.consume("EQUAL")
+                scanner.tryConsume("TO")
+                BinaryOpIr.LE
+            } else {
+                BinaryOpIr.LT
+            }
+        }
+        else -> null
+    }
+
+    private fun negateRelationalOp(op: BinaryOpIr): BinaryOpIr = when (op) {
+        BinaryOpIr.EQ -> BinaryOpIr.NEQ
+        BinaryOpIr.NEQ -> BinaryOpIr.EQ
+        BinaryOpIr.LT -> BinaryOpIr.GE
+        BinaryOpIr.LE -> BinaryOpIr.GT
+        BinaryOpIr.GT -> BinaryOpIr.LE
+        BinaryOpIr.GE -> BinaryOpIr.LT
+        else -> op
+    }
+
+    private fun tryParseSignOp(negated: Boolean): BinaryOpIr? = when {
+        scanner.tryConsume("POSITIVE") -> if (negated) BinaryOpIr.LE else BinaryOpIr.GT
+        scanner.tryConsume("NEGATIVE") -> if (negated) BinaryOpIr.GE else BinaryOpIr.LT
+        scanner.tryConsumeAny("ZERO", "ZEROS", "ZEROES") ->
+            if (negated) BinaryOpIr.NEQ else BinaryOpIr.EQ
+        else -> null
+    }
+
+    private fun tryParseBuiltinClass(): BuiltinClassIr? = when {
+        scanner.tryConsume("NUMERIC") -> BuiltinClassIr.NUMERIC
+        scanner.tryConsume("ALPHABETIC") -> BuiltinClassIr.ALPHABETIC
+        scanner.tryConsume("ALPHABETIC-LOWER") -> BuiltinClassIr.ALPHABETIC_LOWER
+        scanner.tryConsume("ALPHABETIC-UPPER") -> BuiltinClassIr.ALPHABETIC_UPPER
+        else -> null
+    }
+
+    private fun looksLikeRelationalAfterNot(): Boolean =
+        scanner.lookAhead(1).text in RELATIONAL_LEADERS
+
+    private fun looksLikeConditionAfterNot(): Boolean {
+        val next = scanner.lookAhead(1)
+        val text = next.text
+        if (text in RELATIONAL_LEADERS) return true
+        return next.type == CobolTokenType.WORD
+            && (text in SIGN_KEYWORDS || text in BUILTIN_CLASS_KEYWORDS || text in classNames)
     }
 
     private fun parsePrimaryExpr(s: Scanner<CobolTokenType>): ExprIr {
         if (s.tryConsume("(")) {
-            val inner = parseExpr()
+            val inner = parseParenExpr()
             s.consume(")")
             return inner
         }
@@ -211,6 +345,16 @@ internal class ExpressionParser(
             }
         }
         return base
+    }
+
+    companion object {
+        private val RELATIONAL_LEADERS = setOf(
+            "=", "<>", "<", "<=", ">", ">=", "EQUAL", "GREATER", "LESS",
+        )
+        private val SIGN_KEYWORDS = setOf("POSITIVE", "NEGATIVE", "ZERO", "ZEROS", "ZEROES")
+        private val BUILTIN_CLASS_KEYWORDS = setOf(
+            "NUMERIC", "ALPHABETIC", "ALPHABETIC-LOWER", "ALPHABETIC-UPPER",
+        )
     }
 }
 

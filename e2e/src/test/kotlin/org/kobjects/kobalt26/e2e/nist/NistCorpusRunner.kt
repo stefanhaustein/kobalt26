@@ -119,6 +119,11 @@ object NistCorpusRunner {
                 passedCount++
                 nistPasses.add("$name ($passLines PASS; $summarySuccess)")
             } else {
+                if (programs.size == 1) {
+                    reportLines.filter { it.contains("FAIL*") }.forEach {
+                        println("  FAIL: ${it.trim()}")
+                    }
+                }
                 val detail = summarySuccess ?: "no completion summary (${reportLines.size} recs)"
                 nistFailures.add("$name ($passLines PASS, $failLines FAIL*; $detail)")
             }
@@ -223,6 +228,8 @@ object NistCorpusRunner {
                     val fs = InMemoryCobolFileSystem()
                     val stdout = StringBuilder()
                     val prog = ctor.newInstance(CobolEncoding.ASCII_IBM, stdout, fs) as CobolProgram
+                    // NIST CCVS85 specifies SWITCH-1 initially ON and SWITCH-2 initially OFF.
+                    prog.setSwitch("SWITCH-1", true)
                     prog.run()
                     val report = if (fs.exists("report.log")) {
                         fs.getText("report.log", CobolEncoding.ASCII_IBM)
@@ -340,17 +347,26 @@ object NistCorpusRunner {
     }
 
     fun substituteNistPlaceholders(source: String): String =
-        source.lines().joinToString("\n") { line ->
-            val cleaned = if (line.length >= 7 && line[6] == 'S') {
-                line.substring(0, 6) + "*" + line.substring(7)
+        source.lines().joinToString("\n") { rawLine ->
+            val line = rawLine.take(72)
+            val cleaned = if (line.length >= 7) {
+                when (line[6]) {
+                    'S', 'B' -> line.substring(0, 6) + "*" + line.substring(7)
+                    'A', 'Y' -> line.substring(0, 6) + " " + line.substring(7)
+                    else -> line
+                }
             } else {
                 line
             }
             cleaned
+                .replace("XXXXX051", "SWITCH-1")
+                .replace("XXXXX052", "SWITCH-2")
                 .replace("XXXXX055", "\"report.log\"")
                 .replace("XXXXX081", "\"!@#%^&*?\"")
                 .replace("XXXXX082", "GNU-LINUX")
                 .replace("XXXXX083", "GNU-LINUX")
+                .replace("XXXXX090", "66")
+                .replace("XXXXX091", "69")
                 .replace("XXXXX001", "\"file001.dat\"")
                 .replace("XXXXX002", "\"file002.dat\"")
                 .replace("XXXXX003", "\"file003.dat\"")

@@ -3,6 +3,14 @@ package org.kobjects.kobalt26.runtime.data
 import org.kobjects.kobalt26.runtime.encoding.CobolEncoding
 import java.math.BigDecimal
 
+enum class InitializeCategory {
+    ALPHABETIC,
+    ALPHANUMERIC,
+    NUMERIC,
+    ALPHANUMERIC_EDITED,
+    NUMERIC_EDITED,
+}
+
 enum class FigurativeConstant {
     SPACES,
     ZEROS,
@@ -79,6 +87,11 @@ abstract class CobolItem : Comparable<CobolItem> {
     internal abstract fun applyInitialValues()
 
     internal abstract fun initializeDefault()
+
+    internal abstract fun initializeReplacing(
+        replacements: Map<InitializeCategory, Any>,
+        assign: (CobolField, Any) -> Unit,
+    )
 
     open fun bind(encoding: CobolEncoding = CobolEncoding.ASCII_IBM) {
         val backing = ByteArray(byteLength) { encoding.spaceByte }
@@ -243,10 +256,13 @@ abstract class CobolItem : Comparable<CobolItem> {
         return view
     }
 
-    fun slice(start: CobolField, length: Int? = null): CobolField = slice(start.intValue(), length)
+    fun slice(start: Any, length: Any? = null): CobolField =
+        slice(toSliceInt(start), length?.let(::toSliceInt))
 
-    fun slice(start: Int, length: CobolField): CobolField = slice(start, length.intValue())
-
-    fun slice(start: CobolField, length: CobolField): CobolField =
-        slice(start.intValue(), length.intValue())
+    private fun toSliceInt(value: Any): Int = when (value) {
+        is Number -> value.toInt()
+        is CobolField -> value.intValue()
+        is CobolIndex -> value.value
+        else -> throw IllegalArgumentException("Unsupported reference modification operand: $value")
+    }
 }

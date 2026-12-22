@@ -193,7 +193,14 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     private fun categoryOf(item: DataItemIr): PicCategory? =
-        item.pic?.let { PicSpec.parse(it, blankWhenZero = item.blankWhenZero).category }
+        item.pic?.let {
+            PicSpec.parse(
+                it,
+                blankWhenZero = item.blankWhenZero,
+                currencySymbol = program.currencySymbol,
+                decimalPointIsComma = program.decimalPointIsComma,
+            ).category
+        }
 
     private fun isNonNumericRef(expr: ExprIr): Boolean {
         val ref = (expr as? ExprIr.Ref)?.ref ?: return false
@@ -284,7 +291,10 @@ class SymbolResolver(private val program: CobolProgramIr) {
                 pairs = findCorrespondingPairs(resolvedSrc, resolvedTarget, numericOnly = true),
             )
         }
-        is StatementIr.Initialize -> stmt.copy(targets = stmt.targets.map(::resolveRef))
+        is StatementIr.Initialize -> stmt.copy(
+            targets = stmt.targets.map(::resolveRef),
+            replacing = stmt.replacing.map { (cat, expr) -> cat to resolveExpr(expr) },
+        )
         is StatementIr.Compute -> stmt.copy(
             targets = stmt.targets.map(::resolveTarget),
             expression = resolveExpr(stmt.expression),
@@ -320,7 +330,13 @@ class SymbolResolver(private val program: CobolProgramIr) {
         is StatementIr.UnstringStmt -> stmt.copy(
             source = resolveExpr(stmt.source),
             delimiters = stmt.delimiters.map { d -> d.copy(value = resolveExpr(d.value)) },
-            into = stmt.into.map(::resolveRef),
+            into = stmt.into.map { t ->
+                t.copy(
+                    field = resolveRef(t.field),
+                    delimiter = t.delimiter?.let(::resolveRef),
+                    count = t.count?.let(::resolveRef),
+                )
+            },
             pointer = stmt.pointer?.let(::resolveRef),
             tallying = stmt.tallying?.let(::resolveRef),
             overflow = stmt.overflow.map(::resolveStatement),
@@ -397,16 +413,39 @@ class SymbolResolver(private val program: CobolProgramIr) {
             thenBranch = stmt.thenBranch.map(::resolveStatement),
             elseBranch = stmt.elseBranch.map(::resolveStatement),
         )
-        is StatementIr.Evaluate -> stmt.copy(
-            subject = resolveExpr(stmt.subject),
-            branches = stmt.branches.map { branch ->
-                branch.copy(
-                    match = resolveExpr(branch.match),
-                    body = branch.body.map(::resolveStatement),
-                )
-            },
-            otherBranch = stmt.otherBranch.map(::resolveStatement),
-        )
+        is StatementIr.Evaluate -> {
+            val resolvedSubjects = stmt.subjects.map { s -> s.copy(expr = resolveExpr(s.expr)) }
+            stmt.copy(
+                subjects = resolvedSubjects,
+                branches = stmt.branches.map { branch ->
+                    branch.copy(
+                        clauses = branch.clauses.map { clause ->
+                            clause.mapIndexed { idx, obj ->
+                                val subj = resolvedSubjects.getOrNull(idx)?.expr
+                                val nonNum = subj != null && isNonNumericRef(subj)
+                                when (obj) {
+                                    EvalObjectIr.AnyMatch -> obj
+                                    is EvalObjectIr.ValueMatch -> {
+                                        val v = resolveExpr(obj.value)
+                                        val t = obj.thru?.let(::resolveExpr)
+                                        obj.copy(
+                                            value = if (nonNum) integerLitAsString(v) else v,
+                                            thru = if (nonNum && t != null) {
+                                                integerLitAsString(t)
+                                            } else {
+                                                t
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        body = branch.body.map(::resolveStatement),
+                    )
+                },
+                otherBranch = stmt.otherBranch.map(::resolveStatement),
+            )
+        }
         is StatementIr.Perform -> stmt.copy(control = resolvePerformControl(stmt.control))
         is StatementIr.InlinePerform -> stmt.copy(
             control = resolvePerformControl(stmt.control),

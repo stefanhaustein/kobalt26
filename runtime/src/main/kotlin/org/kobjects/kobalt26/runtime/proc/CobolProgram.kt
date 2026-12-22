@@ -11,6 +11,7 @@ import org.kobjects.kobalt26.runtime.data.CobolTableCondition
 import org.kobjects.kobalt26.runtime.data.CobolVaryingTarget
 import org.kobjects.kobalt26.runtime.data.FigurativeConstant
 import org.kobjects.kobalt26.runtime.data.INTERMEDIATE_DIVIDE_SCALE
+import org.kobjects.kobalt26.runtime.data.InitializeCategory
 import org.kobjects.kobalt26.runtime.data.PicCategory
 import org.kobjects.kobalt26.runtime.data.PicSpec
 import org.kobjects.kobalt26.runtime.data.SignMode
@@ -29,8 +30,11 @@ import org.kobjects.kobalt26.runtime.io.LocalCobolFileSystem
 import org.kobjects.kobalt26.runtime.io.OpenMode
 import org.kobjects.kobalt26.runtime.ops.CobolStringOps
 import org.kobjects.kobalt26.runtime.ops.InspectMode
+import org.kobjects.kobalt26.runtime.ops.InspectReplaceClause
+import org.kobjects.kobalt26.runtime.ops.InspectTallyClause
 import org.kobjects.kobalt26.runtime.ops.StringPart
 import org.kobjects.kobalt26.runtime.ops.UnstringDelimiter
+import org.kobjects.kobalt26.runtime.ops.UnstringTarget
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.properties.ReadOnlyProperty
@@ -99,8 +103,13 @@ abstract class CobolProgram(
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
+        val field = buildCobolField(
+            picture, usage, value, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         topLevelRecords.add(TopLevelRecord(field))
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -132,8 +141,13 @@ abstract class CobolProgram(
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
+        val field = buildCobolField(
+            picture, usage, value, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         topLevelRecords.add(TopLevelRecord(field, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -155,8 +169,13 @@ abstract class CobolProgram(
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         return occurs(times) { CobolField(spec, value) }
     }
 
@@ -179,8 +198,13 @@ abstract class CobolProgram(
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         return redefinesOccurs(target, times) { CobolField(spec, value) }
     }
 
@@ -215,8 +239,13 @@ abstract class CobolProgram(
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolField> {
-        val field = buildCobolField(picture, usage, null, blankWhenZero, justifiedRight, signMode)
+        val field = buildCobolField(
+            picture, usage, null, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         linkageRecords.add(field)
         return CobolGroup.ItemDelegateProvider(field)
     }
@@ -245,8 +274,13 @@ abstract class CobolProgram(
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         return linkageOccurs(times) { CobolField(spec) }
     }
 
@@ -676,6 +710,8 @@ abstract class CobolProgram(
                     to.assignString(source.stringValue())
                 }
             }
+        } else if (to is CobolField && to.pic.category == PicCategory.ALPHANUMERIC) {
+            to.writeAlphanumericBytes(source.buffer, source.absoluteOffset, source.byteLength)
         } else {
             to.writeRawBytes(source.buffer, source.absoluteOffset, source.byteLength)
         }
@@ -705,6 +741,26 @@ abstract class CobolProgram(
     protected fun initialize(vararg items: CobolItem) {
         for (item in items) {
             item.initializeDefault()
+        }
+    }
+
+    protected fun initialize(
+        vararg items: CobolItem,
+        replacing: Map<InitializeCategory, Any>,
+    ) {
+        for (item in items) {
+            item.initializeReplacing(replacing) { field, value ->
+                when (value) {
+                    is CobolItem -> move(value, to = field)
+                    is String -> move(value, to = field)
+                    is Number -> move(value, to = field)
+                    is FigurativeConstant -> move(value, to = field)
+                    is AllLiteral -> move(value, to = field)
+                    else -> throw IllegalArgumentException(
+                        "Unsupported INITIALIZE REPLACING value: $value"
+                    )
+                }
+            }
         }
     }
 
@@ -1253,7 +1309,29 @@ abstract class CobolProgram(
     protected fun unstring(
         source: CobolItem,
         delimiters: List<UnstringDelimiter> = emptyList(),
-        into: List<CobolField>,
+        into: List<CobolItem>,
+        pointer: CobolField? = null,
+        tallying: CobolField? = null,
+        onOverflow: (() -> Unit)? = null,
+        notOnOverflow: (() -> Unit)? = null,
+    ) {
+        CobolStringOps.executeUnstring(
+            source = source,
+            delimiters = delimiters,
+            into = into.map(::UnstringTarget),
+            encoding = encoding,
+            pointer = pointer,
+            tallying = tallying,
+            onOverflow = onOverflow,
+            notOnOverflow = notOnOverflow,
+        )
+    }
+
+    @JvmName("unstringTargets")
+    protected fun unstring(
+        source: CobolItem,
+        delimiters: List<UnstringDelimiter> = emptyList(),
+        into: List<UnstringTarget>,
         pointer: CobolField? = null,
         tallying: CobolField? = null,
         onOverflow: (() -> Unit)? = null,
@@ -1284,6 +1362,13 @@ abstract class CobolProgram(
         )
     }
 
+    protected fun inspectTallying(
+        target: CobolItem,
+        clauses: List<InspectTallyClause>,
+    ) {
+        CobolStringOps.executeInspectTallying(target, clauses, encoding)
+    }
+
     protected fun inspectReplacing(
         target: CobolItem,
         mode: InspectMode,
@@ -1293,6 +1378,13 @@ abstract class CobolProgram(
         after: Any? = null,
     ) {
         CobolStringOps.executeInspectReplacing(target, mode, pattern, by, before, after, encoding)
+    }
+
+    protected fun inspectReplacing(
+        target: CobolItem,
+        clauses: List<InspectReplaceClause>,
+    ) {
+        CobolStringOps.executeInspectReplacing(target, clauses, encoding)
     }
 
     protected fun inspectConverting(
@@ -1339,6 +1431,22 @@ abstract class CobolProgram(
     protected operator fun Int.compareTo(other: CobolIndex): Int = -other.compareTo(this)
 
     protected fun String.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
+    protected fun String.isEqualTo(other: String): Boolean {
+        val a = encoding.encode(this)
+        val b = encoding.encode(other)
+        return encoding.compareBytes(a, 0, a.size, b, 0, b.size) == 0
+    }
+    protected fun String.isEqualTo(other: FigurativeConstant): Boolean {
+        val a = encoding.encode(this)
+        val fill = encoding.fillByte(other)
+        val b = ByteArray(maxOf(a.size, 1)) { fill }
+        return encoding.compareBytes(a, 0, a.size, b, 0, b.size) == 0
+    }
+    protected fun String.isEqualTo(other: AllLiteral): Boolean {
+        val a = encoding.encode(this)
+        val b = encoding.encode(other.expandTo(maxOf(a.size, other.pattern.length)))
+        return encoding.compareBytes(a, 0, a.size, b, 0, b.size) == 0
+    }
     protected fun Number.isEqualTo(other: CobolItem): Boolean = other.isEqualTo(this)
     protected fun Number.isEqualTo(other: Number): Boolean =
         this.toCobolDecimal().compareTo(other.toCobolDecimal()) == 0

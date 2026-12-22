@@ -497,4 +497,113 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("if ((!(A < 1) || A < 2))"), kt)
         assertTrue(kt.contains("if (((A.isEqualTo(5) && !FLAG_OK) && SW1_ON))"), kt)
     }
+
+    @Test
+    fun continuationCurrencyDecimalCommaAndUnstringDelimiterCount() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. CONT-SPEC.
+            |       ENVIRONMENT DIVISION.
+            |       CONFIGURATION SECTION.
+            |       SPECIAL-NAMES.
+            |           CURRENCY SIGN IS "W"
+            |           DECIMAL-POINT IS COMMA.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  WS-NUM PIC S9(
+            |      -        6)V99 VALUE 123456,78.
+            |       77  WS-ED  PIC W.WWW.WW9,99.
+            |       77  WS-SRC PIC X(10) VALUE "A0B0C".
+            |       77  WS-OUT PIC X(4).
+            |       77  WS-DEL PIC X(2).
+            |       77  WS-CNT PIC 99.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           MOVE 12,34 TO WS-ED.
+            |           UNSTRING WS-SRC DELIMITED BY ZERO
+            |               INTO WS-OUT DELIMITER IN WS-DEL COUNT IN WS-CNT.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(
+            kt.contains(
+                "val WS_NUM by pic(\"S9(6)V99\", value = BigDecimal(\"123456.78\"), " +
+                    "currencySymbol = 'W', decimalPointIsComma = true)"
+            ),
+            kt,
+        )
+        assertTrue(kt.contains("move(BigDecimal(\"12.34\"), to = WS_ED)"), kt)
+        assertTrue(kt.contains("import org.kobjects.kobalt26.runtime.ops.UnstringTarget"), kt)
+        assertTrue(
+            kt.contains("UnstringTarget(WS_OUT, delimiter = WS_DEL, count = WS_CNT)"),
+            kt,
+        )
+    }
+
+    @Test
+    fun evaluateAlsoThruInitializeReplacingInspectMultiQualifiedParaAndDisplayUpon() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. CORE-EXT.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  GRP.
+            |           05  A PIC A(3).
+            |           05  N PIC 9(3).
+            |       77  X PIC 99 VALUE 5.
+            |       77  Y PIC X(4) VALUE "AABA".
+            |       77  C1 PIC 99 VALUE 0.
+            |       77  C2 PIC 99 VALUE 0.
+            |       PROCEDURE DIVISION.
+            |       SEC-1 SECTION.
+            |       STEP.
+            |           INITIALIZE GRP REPLACING ALPHABETIC DATA BY "ABC"
+            |               NUMERIC BY 12.
+            |           INSPECT Y TALLYING C1 FOR ALL "AA" "A"
+            |               C2 FOR LEADING "A".
+            |           EVALUATE X ALSO Y (X - 3 : 2)
+            |               WHEN 1 THRU 10 ALSO "AB"
+            |               WHEN NOT 99 ALSO ANY
+            |                   DISPLAY X UPON SYS-OUT
+            |               WHEN OTHER
+            |                   CONTINUE
+            |           END-EVALUATE.
+            |           PERFORM STEP OF SEC-2.
+            |           STOP RUN.
+            |       SEC-2 SECTION.
+            |       STEP.
+            |           EXIT.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(
+            kt.contains(
+                "initialize(GRP, replacing = mapOf(" +
+                    "InitializeCategory.ALPHABETIC to \"ABC\", InitializeCategory.NUMERIC to 12))"
+            ),
+            kt,
+        )
+        assertTrue(
+            kt.contains(
+                "InspectTallyClause(counter = C1, mode = InspectMode.ALL, pattern = \"AA\")"
+            ),
+            kt,
+        )
+        assertTrue(
+            kt.contains(
+                "InspectTallyClause(counter = C1, mode = InspectMode.ALL, pattern = \"A\")"
+            ),
+            kt,
+        )
+        assertTrue(
+            kt.contains(
+                "((X >= 1 && X <= 10) && Y.slice(X - 3, 2).isEqualTo(\"AB\")) " +
+                    "|| !X.isEqualTo(99) -> {"
+            ),
+            kt,
+        )
+        assertTrue(kt.contains("display(X)"), kt)
+        assertTrue(kt.contains("perform(::STEP_2)"), kt)
+    }
 }

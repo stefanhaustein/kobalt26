@@ -4,6 +4,8 @@ import org.kobjects.kobalt26.runtime.data.AllLiteral
 import org.kobjects.kobalt26.runtime.data.CobolField
 import org.kobjects.kobalt26.runtime.data.CobolItem
 import org.kobjects.kobalt26.runtime.data.FigurativeConstant
+import org.kobjects.kobalt26.runtime.data.SignMode
+import org.kobjects.kobalt26.runtime.data.Usage
 import org.kobjects.kobalt26.runtime.encoding.CobolEncoding
 
 data class StringPart(
@@ -16,12 +18,34 @@ data class UnstringDelimiter(
     val all: Boolean = false,
 )
 
+data class UnstringTarget(
+    val field: CobolItem,
+    val delimiter: CobolItem? = null,
+    val count: CobolField? = null,
+)
+
 enum class InspectMode {
     CHARACTERS,
     ALL,
     LEADING,
     FIRST,
 }
+
+data class InspectTallyClause(
+    val counter: CobolField,
+    val mode: InspectMode,
+    val pattern: Any? = null,
+    val before: Any? = null,
+    val after: Any? = null,
+)
+
+data class InspectReplaceClause(
+    val mode: InspectMode,
+    val pattern: Any? = null,
+    val by: Any,
+    val before: Any? = null,
+    val after: Any? = null,
+)
 
 internal object CobolStringOps {
     fun textOf(value: Any, encoding: CobolEncoding): String = when (value) {
@@ -86,7 +110,7 @@ internal object CobolStringOps {
     fun executeUnstring(
         source: CobolItem,
         delimiters: List<UnstringDelimiter>,
-        into: List<CobolField>,
+        into: List<UnstringTarget>,
         encoding: CobolEncoding,
         pointer: CobolField?,
         tallying: CobolField?,
@@ -107,8 +131,10 @@ internal object CobolStringOps {
         for (target in into) {
             if (idx >= src.length) break
             if (delimStrings.isEmpty()) {
-                val end = minOf(idx + target.byteLength, src.length)
-                target.assignString(src.substring(idx, end))
+                val end = minOf(idx + target.field.byteLength, src.length)
+                val piece = src.substring(idx, end)
+                target.field.assignString(piece)
+                target.count?.assignDecimal(piece.length.toBigDecimal())
                 idx = end
                 tallyCount++
                 continue
@@ -128,10 +154,16 @@ internal object CobolStringOps {
             }
 
             if (bestPos < 0) {
-                target.assignString(src.substring(idx))
+                val piece = src.substring(idx)
+                target.field.assignString(piece)
+                target.delimiter?.assignFigurative(FigurativeConstant.SPACES)
+                target.count?.assignDecimal(piece.length.toBigDecimal())
                 idx = src.length
             } else {
-                target.assignString(src.substring(idx, bestPos))
+                val piece = src.substring(idx, bestPos)
+                target.field.assignString(piece)
+                target.delimiter?.assignString(bestDelim)
+                target.count?.assignDecimal(piece.length.toBigDecimal())
                 idx = bestPos + bestDelim.length
                 if (bestAll) {
                     while (src.startsWith(bestDelim, startIndex = idx)) {
@@ -177,44 +209,114 @@ internal object CobolStringOps {
         return if (start >= end) IntRange.EMPTY else start until end
     }
 
-    private fun findMatches(
+    private fun isOverpunchedSignedDisplay(target: CobolItem): Boolean =
+        target is CobolField && target.pic.isNumeric && target.pic.usage == Usage.DISPLAY
+            && target.pic.signed
+            && (target.pic.signMode == SignMode.TRAILING || target.pic.signMode == SignMode.LEADING)
+
+    private fun inspectInputText(target: CobolItem, encoding: CobolEncoding): Pair<String, Boolean> {
+        if (!isOverpunchedSignedDisplay(target)) {
+            return target.rawText() to false
+        }
+        val field = target as CobolField
+        field.ensureBound()
+        val len = field.byteLength
+        val signIdx = if (field.pic.signMode == SignMode.LEADING) 0 else len - 1
+        val rawBytes = field.rawBytes()
+        val (digit, negative) = encoding.decodeSignedDigit(rawBytes[signIdx])
+        rawBytes[signIdx] = encoding.encodeUnsignedDigit(digit)
+        return encoding.decode(rawBytes, 0, len) to negative
+    }
+
+    private fun writeInspectResult(
+        target: CobolItem,
         text: String,
-        window: IntRange,
-        mode: InspectMode,
-        pattern: String,
-    ): List<Int> {
-        if (pattern.isEmpty() || window.isEmpty()) return emptyList()
-        val limit = window.last + 1 - pattern.length
-        if (limit < window.first) return emptyList()
-        val matches = mutableListOf<Int>()
-        when (mode) {
-            InspectMode.ALL -> {
-                var i = window.first
-                while (i <= limit) {
-                    if (text.startsWith(pattern, i)) {
-                        matches.add(i)
-                        i += pattern.length
-                    } else {
-                        i++
+        wasNegative: Boolean,
+        encoding: CobolEncoding,
+    ) {
+        if (!isOverpunchedSignedDisplay(target)) {
+            target.writeEncoded(text)
+            return
+        }
+        val field = target as CobolField
+        val bytes = encoding.encode(text)
+        val signIdx = if (field.pic.signMode == SignMode.LEADING) 0 else field.byteLength - 1
+        if (signIdx < bytes.size && encoding.isUnsignedDigit(bytes[signIdx])) {
+            val digit = encoding.decodeUnsignedDigit(bytes[signIdx])
+            bytes[signIdx] = encoding.encodeSignedDigit(digit, wasNegative)
+        }
+        field.writeRawBytes(bytes, 0, bytes.size)
+    }
+
+    private fun expandReplacement(value: Any, length: Int, encoding: CobolEncoding): String =
+        when (value) {
+            is FigurativeConstant -> {
+                val ch = encoding.decode(byteArrayOf(encoding.fillByte(value)), 0, 1)
+                ch.repeat(length)
+            }
+            is AllLiteral -> value.expandTo(length)
+            else -> textOf(value, encoding)
+        }
+
+    fun executeInspectTallying(
+        target: CobolItem,
+        clauses: List<InspectTallyClause>,
+        encoding: CobolEncoding,
+    ) {
+        if (clauses.isEmpty()) return
+        val (text, _) = inspectInputText(target, encoding)
+        val windows = clauses.map { inspectWindow(text, encoding, it.before, it.after) }
+        val patterns = clauses.map { clause ->
+            if (clause.mode == InspectMode.CHARACTERS) ""
+            else textOf(requireNotNull(clause.pattern), encoding)
+        }
+        val leadingActive = BooleanArray(clauses.size) { clauses[it].mode == InspectMode.LEADING }
+        val counts = IntArray(clauses.size)
+
+        var pos = 0
+        while (pos < text.length) {
+            var matched = false
+            for (k in clauses.indices) {
+                val w = windows[k]
+                if (w.isEmpty() || pos !in w) continue
+                val clause = clauses[k]
+                if (clause.mode == InspectMode.CHARACTERS) {
+                    counts[k]++
+                    pos++
+                    matched = true
+                    break
+                }
+                if (clause.mode == InspectMode.LEADING && !leadingActive[k]) continue
+                val pat = patterns[k]
+                if (pat.isNotEmpty() && pos + pat.length - 1 <= w.last
+                    && text.startsWith(pat, pos)
+                ) {
+                    counts[k]++
+                    pos += pat.length
+                    matched = true
+                    break
+                } else if (clause.mode == InspectMode.LEADING) {
+                    leadingActive[k] = false
+                }
+            }
+            if (!matched) {
+                for (k in clauses.indices) {
+                    if (clauses[k].mode == InspectMode.LEADING && !windows[k].isEmpty()
+                        && pos in windows[k]
+                    ) {
+                        leadingActive[k] = false
                     }
                 }
+                pos++
             }
-            InspectMode.LEADING -> {
-                var i = window.first
-                while (i <= limit && text.startsWith(pattern, i)) {
-                    matches.add(i)
-                    i += pattern.length
-                }
-            }
-            InspectMode.FIRST -> {
-                val found = text.indexOf(pattern, startIndex = window.first)
-                if (found in window.first..limit) {
-                    matches.add(found)
-                }
-            }
-            InspectMode.CHARACTERS -> {}
         }
-        return matches
+
+        for (k in clauses.indices) {
+            if (counts[k] > 0) {
+                val counter = clauses[k].counter
+                counter.assignDecimal(counter.decimal().add(counts[k].toBigDecimal()))
+            }
+        }
     }
 
     fun executeInspectTallying(
@@ -225,19 +327,77 @@ internal object CobolStringOps {
         before: Any?,
         after: Any?,
         encoding: CobolEncoding,
-    ) {
-        val text = target.rawText()
-        val window = inspectWindow(text, encoding, before, after)
-        if (window.isEmpty()) return
+    ) = executeInspectTallying(
+        target,
+        listOf(InspectTallyClause(counter, mode, pattern, before, after)),
+        encoding,
+    )
 
-        val count = if (mode == InspectMode.CHARACTERS) {
-            window.last - window.first + 1
-        } else {
-            findMatches(text, window, mode, textOf(requireNotNull(pattern), encoding)).size
+    fun executeInspectReplacing(
+        target: CobolItem,
+        clauses: List<InspectReplaceClause>,
+        encoding: CobolEncoding,
+    ) {
+        if (clauses.isEmpty()) return
+        val (text, wasNegative) = inspectInputText(target, encoding)
+        val chars = text.toCharArray()
+        val windows = clauses.map { inspectWindow(text, encoding, it.before, it.after) }
+        val patterns = clauses.map { clause ->
+            if (clause.mode == InspectMode.CHARACTERS) ""
+            else textOf(requireNotNull(clause.pattern), encoding)
         }
-        if (count > 0) {
-            counter.assignDecimal(counter.decimal().add(count.toBigDecimal()))
+        val repls = clauses.mapIndexed { k, clause ->
+            val len = if (clause.mode == InspectMode.CHARACTERS) 1 else patterns[k].length
+            val r = expandReplacement(clause.by, len, encoding)
+            require(r.length == len) {
+                "INSPECT REPLACING lengths must match: '${patterns[k]}' vs '$r'"
+            }
+            r
         }
+        val leadingActive = BooleanArray(clauses.size) { clauses[it].mode == InspectMode.LEADING }
+        val firstDone = BooleanArray(clauses.size)
+
+        var pos = 0
+        while (pos < text.length) {
+            var matched = false
+            for (k in clauses.indices) {
+                val w = windows[k]
+                if (w.isEmpty() || pos !in w) continue
+                val clause = clauses[k]
+                if (clause.mode == InspectMode.CHARACTERS) {
+                    chars[pos] = repls[k][0]
+                    pos++
+                    matched = true
+                    break
+                }
+                if (clause.mode == InspectMode.LEADING && !leadingActive[k]) continue
+                if (clause.mode == InspectMode.FIRST && firstDone[k]) continue
+                val pat = patterns[k]
+                if (pat.isNotEmpty() && pos + pat.length - 1 <= w.last
+                    && text.startsWith(pat, pos)
+                ) {
+                    val r = repls[k]
+                    for (j in pat.indices) chars[pos + j] = r[j]
+                    if (clause.mode == InspectMode.FIRST) firstDone[k] = true
+                    pos += pat.length
+                    matched = true
+                    break
+                } else if (clause.mode == InspectMode.LEADING) {
+                    leadingActive[k] = false
+                }
+            }
+            if (!matched) {
+                for (k in clauses.indices) {
+                    if (clauses[k].mode == InspectMode.LEADING && !windows[k].isEmpty()
+                        && pos in windows[k]
+                    ) {
+                        leadingActive[k] = false
+                    }
+                }
+                pos++
+            }
+        }
+        writeInspectResult(target, String(chars), wasNegative, encoding)
     }
 
     fun executeInspectReplacing(
@@ -248,27 +408,11 @@ internal object CobolStringOps {
         before: Any?,
         after: Any?,
         encoding: CobolEncoding,
-    ) {
-        val text = target.rawText()
-        val window = inspectWindow(text, encoding, before, after)
-        if (window.isEmpty()) return
-
-        val chars = text.toCharArray()
-        val repl = textOf(by, encoding)
-        if (mode == InspectMode.CHARACTERS) {
-            val ch = repl.first()
-            for (i in window) chars[i] = ch
-        } else {
-            val pat = textOf(requireNotNull(pattern), encoding)
-            require(pat.length == repl.length) {
-                "INSPECT REPLACING lengths must match: '$pat' vs '$repl'"
-            }
-            for (start in findMatches(text, window, mode, pat)) {
-                for (k in pat.indices) chars[start + k] = repl[k]
-            }
-        }
-        target.writeEncoded(String(chars))
-    }
+    ) = executeInspectReplacing(
+        target,
+        listOf(InspectReplaceClause(mode, pattern, by, before, after)),
+        encoding,
+    )
 
     fun executeInspectConverting(
         target: CobolItem,
@@ -278,12 +422,12 @@ internal object CobolStringOps {
         after: Any?,
         encoding: CobolEncoding,
     ) {
-        val text = target.rawText()
+        val (text, wasNegative) = inspectInputText(target, encoding)
         val window = inspectWindow(text, encoding, before, after)
         if (window.isEmpty()) return
 
         val fromStr = textOf(from, encoding)
-        val toStr = textOf(to, encoding)
+        val toStr = expandReplacement(to, fromStr.length, encoding)
         require(fromStr.length == toStr.length) {
             "INSPECT CONVERTING lengths must match: ${fromStr.length} vs ${toStr.length}"
         }
@@ -294,6 +438,6 @@ internal object CobolStringOps {
                 chars[i] = toStr[mapIdx]
             }
         }
-        target.writeEncoded(String(chars))
+        writeInspectResult(target, String(chars), wasNegative, encoding)
     }
 }

@@ -79,6 +79,9 @@ data class PicSpec(
     val blankWhenZero: Boolean = false,
     val justifiedRight: Boolean = false,
     val signMode: SignMode = SignMode.TRAILING,
+    val currencySymbol: Char = '$',
+    val decimalPointIsComma: Boolean = false,
+    val isAlphabetic: Boolean = false,
 ) {
     val totalDigits: Int get() = integerDigits + fractionalDigits
     val isNumeric: Boolean get() = category == PicCategory.NUMERIC
@@ -179,7 +182,7 @@ data class PicSpec(
             return buildString(byteLength) {
                 for (tok in editTokens) {
                     when (tok.kind) {
-                        EditTokenKind.DECIMAL_POINT -> append('.')
+                        EditTokenKind.DECIMAL_POINT -> append(tok.symbol)
                         EditTokenKind.IMPLIED_V -> {}
                         else -> repeat(tok.width) { append('*') }
                     }
@@ -202,7 +205,7 @@ data class PicSpec(
         val floatSignChar: Char? = when (floatingChar) {
             '+' -> if (negative) '-' else '+'
             '-' -> if (negative) '-' else ' '
-            '$' -> '$'
+            currencySymbol.uppercaseChar() -> currencySymbol
             else -> null
         }
         var floatPlaced = false
@@ -226,7 +229,7 @@ data class PicSpec(
                     if (!significant && floatSignChar != null && !floatPlaced) {
                         placeFloatBefore(outPos)
                     }
-                    out[outPos++] = '.'
+                    out[outPos++] = tok.symbol
                     inFraction = true
                     significant = true
                 }
@@ -274,7 +277,7 @@ data class PicSpec(
                     }
                 }
                 EditTokenKind.COMMA -> {
-                    out[outPos++] = if (significant) ',' else suppressFill
+                    out[outPos++] = if (significant) tok.symbol else suppressFill
                 }
                 EditTokenKind.SLASH -> {
                     out[outPos++] = if (seenCheckProtect && !significant) '*' else '/'
@@ -292,7 +295,7 @@ data class PicSpec(
                     out[outPos++] = if (negative) '-' else ' '
                 }
                 EditTokenKind.FIXED_CURRENCY -> {
-                    out[outPos++] = '$'
+                    out[outPos++] = tok.symbol
                 }
                 EditTokenKind.CR -> {
                     out[outPos++] = if (negative) 'C' else ' '
@@ -386,7 +389,7 @@ data class PicSpec(
     }
 
     companion object {
-        private val EDIT_SYMBOLS = setOf('Z', '*', ',', '.', '/', 'B', '0', '$', '+', '-')
+        private val EDIT_SYMBOLS = setOf('Z', '*', ',', '.', '/', 'B', '0', '+', '-')
 
         fun parse(
             raw: String,
@@ -394,14 +397,18 @@ data class PicSpec(
             blankWhenZero: Boolean = false,
             justifiedRight: Boolean = false,
             signMode: SignMode = SignMode.TRAILING,
+            currencySymbol: Char = '$',
+            decimalPointIsComma: Boolean = false,
         ): PicSpec {
             val text = raw.trim().uppercase()
             require(text.isNotEmpty()) { "PIC string must not be empty" }
 
             val expanded = expandPicture(text, raw)
+            val currencyUpper = currencySymbol.uppercaseChar()
             val hasAlpha = expanded.any { it == "X" || it == "A" }
             val hasEdit = expanded.any {
-                it == "CR" || it == "DB" || (it.length == 1 && it[0] in EDIT_SYMBOLS)
+                it == "CR" || it == "DB"
+                    || (it.length == 1 && (it[0] in EDIT_SYMBOLS || it[0] == currencyUpper))
             }
 
             if (hasAlpha && expanded.any { it == "B" || it == "0" || it == "/" }) {
@@ -420,11 +427,13 @@ data class PicSpec(
                 )
             }
 
-            if (hasEdit && !hasAlpha) {
+            if ((hasEdit || blankWhenZero) && !hasAlpha) {
                 require(usage == Usage.DISPLAY) {
                     "Numeric-edited PIC '$raw' only supports USAGE DISPLAY"
                 }
-                return parseNumericEdited(raw, expanded, blankWhenZero)
+                return parseNumericEdited(
+                    raw, expanded, blankWhenZero, currencySymbol, decimalPointIsComma,
+                )
             }
 
             var signed = false
@@ -485,6 +494,7 @@ data class PicSpec(
                     fractionalDigits = 0,
                     charLength = alphaCount + intDigits,
                     justifiedRight = justifiedRight,
+                    isAlphabetic = intDigits == 0 && expanded.all { it == "A" },
                 )
             } else {
                 require(intDigits + fracDigits > 0) { "Numeric PIC '$raw' has no digits" }
@@ -540,14 +550,18 @@ data class PicSpec(
             raw: String,
             expanded: List<String>,
             blankWhenZero: Boolean,
+            currencySymbol: Char,
+            decimalPointIsComma: Boolean,
         ): PicSpec {
-            // Count occurrences of +, -, $ in the integer part (before . or V) to detect floating
-            val decimalIdx = expanded.indexOfFirst { it == "." || it == "V" }
-            val intPartEnd = if (decimalIdx >= 0) decimalIdx else expanded.size
-            val intSlice = expanded.subList(0, intPartEnd)
+            val decimalChar = if (decimalPointIsComma) ',' else '.'
+            val groupSepChar = if (decimalPointIsComma) '.' else ','
+            val decimalStr = decimalChar.toString()
+            val groupSepStr = groupSepChar.toString()
+            val currencyUpper = currencySymbol.uppercaseChar()
+            val currencyStr = currencyUpper.toString()
 
-            val floatingChar: Char? = listOf('+', '-', '$').firstOrNull { ch ->
-                intSlice.count { it == ch.toString() } >= 2
+            val floatingChar: Char? = listOf('+', '-', currencyUpper).firstOrNull { ch ->
+                expanded.count { it == ch.toString() } >= 2
             }
 
             val tokens = mutableListOf<EditToken>()
@@ -573,8 +587,8 @@ data class PicSpec(
                         tokens.add(EditToken(EditTokenKind.DIGIT_STAR))
                         if (inFraction) fracDigits++ else intDigits++
                     }
-                    "." -> {
-                        tokens.add(EditToken(EditTokenKind.DECIMAL_POINT))
+                    decimalStr -> {
+                        tokens.add(EditToken(EditTokenKind.DECIMAL_POINT, decimalChar))
                         inFraction = true
                     }
                     "V" -> {
@@ -592,7 +606,7 @@ data class PicSpec(
                             trailingP++
                         }
                     }
-                    "," -> tokens.add(EditToken(EditTokenKind.COMMA))
+                    groupSepStr -> tokens.add(EditToken(EditTokenKind.COMMA, groupSepChar))
                     "/" -> tokens.add(EditToken(EditTokenKind.SLASH))
                     "B" -> tokens.add(EditToken(EditTokenKind.SPACE_B))
                     "0" -> tokens.add(EditToken(EditTokenKind.ZERO_INSERT))
@@ -624,17 +638,17 @@ data class PicSpec(
                             tokens.add(EditToken(EditTokenKind.FIXED_MINUS))
                         }
                     }
-                    "$" -> {
-                        if (floatingChar == '$') {
+                    currencyStr -> {
+                        if (floatingChar == currencyUpper) {
                             if (!seenFloatLead) {
-                                tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, '$'))
+                                tokens.add(EditToken(EditTokenKind.FLOAT_LEAD, currencySymbol))
                                 seenFloatLead = true
                             } else {
-                                tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, '$'))
+                                tokens.add(EditToken(EditTokenKind.FLOAT_DIGIT, currencySymbol))
                                 if (inFraction) fracDigits++ else intDigits++
                             }
                         } else {
-                            tokens.add(EditToken(EditTokenKind.FIXED_CURRENCY))
+                            tokens.add(EditToken(EditTokenKind.FIXED_CURRENCY, currencySymbol))
                         }
                     }
                     "CR" -> {
@@ -663,6 +677,8 @@ data class PicSpec(
                 decimalScale = fracDigits + leadingP - trailingP,
                 floatingChar = floatingChar,
                 blankWhenZero = blankWhenZero,
+                currencySymbol = currencySymbol,
+                decimalPointIsComma = decimalPointIsComma,
             )
         }
     }

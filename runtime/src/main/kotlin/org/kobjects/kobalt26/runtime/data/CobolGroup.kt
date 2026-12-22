@@ -113,6 +113,15 @@ class CobolTable<T : CobolItem>(
             el.initializeDefault()
         }
     }
+
+    override fun initializeReplacing(
+        replacements: Map<InitializeCategory, Any>,
+        assign: (CobolField, Any) -> Unit,
+    ) {
+        for (el in elements) {
+            el.initializeReplacing(replacements, assign)
+        }
+    }
 }
 
 sealed interface ConditionMatcher {
@@ -296,8 +305,13 @@ internal fun buildCobolField(
     blankWhenZero: Boolean,
     justifiedRight: Boolean,
     signMode: SignMode,
+    currencySymbol: Char = '$',
+    decimalPointIsComma: Boolean = false,
 ): CobolField = CobolField(
-    PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode),
+    PicSpec.parse(
+        picture, usage, blankWhenZero, justifiedRight, signMode,
+        currencySymbol, decimalPointIsComma,
+    ),
     value,
 )
 
@@ -324,8 +338,13 @@ open class CobolGroup : CobolItem() {
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): ItemDelegateProvider<CobolField> {
-        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
+        val field = buildCobolField(
+            picture, usage, value, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         registerSequential(field)
         return ItemDelegateProvider(field)
     }
@@ -337,8 +356,13 @@ open class CobolGroup : CobolItem() {
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): CobolField {
-        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
+        val field = buildCobolField(
+            picture, usage, value, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         field.cobolName = "FILLER"
         field.isFiller = true
         registerSequential(field)
@@ -372,8 +396,13 @@ open class CobolGroup : CobolItem() {
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): ItemDelegateProvider<CobolField> {
-        val field = buildCobolField(picture, usage, value, blankWhenZero, justifiedRight, signMode)
+        val field = buildCobolField(
+            picture, usage, value, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         registerRedefines(target, field)
         return ItemDelegateProvider(field)
     }
@@ -395,8 +424,13 @@ open class CobolGroup : CobolItem() {
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         return occurs(times) { CobolField(spec, value) }
     }
 
@@ -419,8 +453,13 @@ open class CobolGroup : CobolItem() {
         blankWhenZero: Boolean = false,
         justifiedRight: Boolean = false,
         signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
     ): ItemDelegateProvider<CobolTable<CobolField>> {
-        val spec = PicSpec.parse(picture, usage, blankWhenZero, justifiedRight, signMode)
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
         return redefinesOccurs(target, times) { CobolField(spec, value) }
     }
 
@@ -499,6 +538,17 @@ open class CobolGroup : CobolItem() {
         for (entry in children) {
             if (!entry.isRedefines && !entry.item.isFiller) {
                 entry.item.initializeDefault()
+            }
+        }
+    }
+
+    override fun initializeReplacing(
+        replacements: Map<InitializeCategory, Any>,
+        assign: (CobolField, Any) -> Unit,
+    ) {
+        for (entry in children) {
+            if (!entry.isRedefines && !entry.item.isFiller) {
+                entry.item.initializeReplacing(replacements, assign)
             }
         }
     }

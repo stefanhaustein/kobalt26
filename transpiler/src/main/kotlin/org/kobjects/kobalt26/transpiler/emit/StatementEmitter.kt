@@ -4,12 +4,15 @@ import org.kobjects.kobalt26.transpiler.ir.ArithTargetIr
 import org.kobjects.kobalt26.transpiler.ir.ArithVerbIr
 import org.kobjects.kobalt26.transpiler.ir.BinaryOpIr
 import org.kobjects.kobalt26.transpiler.ir.BuiltinClassIr
+import org.kobjects.kobalt26.transpiler.ir.EvalObjectIr
+import org.kobjects.kobalt26.transpiler.ir.EvalSubjectIr
 import org.kobjects.kobalt26.transpiler.ir.ExprIr
 import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FigurativeIr
 import org.kobjects.kobalt26.transpiler.ir.HandlerPairIr
 import org.kobjects.kobalt26.transpiler.ir.LiteralIr
 import org.kobjects.kobalt26.transpiler.ir.OpenModeIr
+import org.kobjects.kobalt26.transpiler.ir.ParaRefIr
 import org.kobjects.kobalt26.transpiler.ir.ParagraphIr
 import org.kobjects.kobalt26.transpiler.ir.PerformControlIr
 import org.kobjects.kobalt26.transpiler.ir.SetIndexModeIr
@@ -20,10 +23,15 @@ import org.kobjects.kobalt26.transpiler.ir.VaryingIr
 internal class StatementEmitter(
     private val out: CodeWriter,
     private val useImport: (String) -> Unit,
+    private val resolveParaFn: (ParaRefIr, String?) -> String = { ref, _ ->
+        IdentifierMapper.toKotlinIdentifier(ref.name)
+    },
 ) {
     private var inSentenceBlock: Boolean = false
+    private var currentSection: String? = null
 
-    fun emitParagraph(para: ParagraphIr, fnName: String) {
+    fun emitParagraph(para: ParagraphIr, fnName: String, currentSection: String? = null) {
+        this.currentSection = currentSection
         out.block("fun $fnName() {") {
             emitStatements(para.statements)
         }
@@ -58,7 +66,15 @@ internal class StatementEmitter(
             is StatementIr.ArithCorresponding -> emitCorrArith(stmt)
             is StatementIr.Initialize -> {
                 val args = stmt.targets.joinToString(", ") { renderFieldRef(it) }
-                out.line("initialize($args)")
+                if (stmt.replacing.isEmpty()) {
+                    out.line("initialize($args)")
+                } else {
+                    useImport("org.kobjects.kobalt26.runtime.data.InitializeCategory")
+                    val replMap = stmt.replacing.joinToString(", ") { (cat, v) ->
+                        "InitializeCategory.${cat.name} to ${renderExpr(v)}"
+                    }
+                    out.line("initialize($args, replacing = mapOf($replMap))")
+                }
             }
             is StatementIr.Compute -> emitCompute(stmt)
             is StatementIr.SetTrue -> {
@@ -124,12 +140,12 @@ internal class StatementEmitter(
                 out.line("close($refs)")
             }
             is StatementIr.GoTo -> {
-                out.line("goTo(::${IdentifierMapper.toKotlinIdentifier(stmt.target)})")
+                out.line("goTo(::${resolveParaFn(stmt.target, currentSection)})")
             }
             is StatementIr.GoToDepending -> {
                 out.block("when (${renderFieldRef(stmt.selector)}.intValue()) {") {
                     stmt.targets.forEachIndexed { idx, target ->
-                        val targetRef = "::${IdentifierMapper.toKotlinIdentifier(target)}"
+                        val targetRef = "::${resolveParaFn(target, currentSection)}"
                         out.line("${idx + 1} -> goTo($targetRef)")
                     }
                 }
@@ -339,8 +355,22 @@ internal class StatementEmitter(
                 }
                 out.line("delimiters = listOf($delims),")
             }
-            val intoList = stmt.into.joinToString(", ") { renderFieldRef(it) }
-            out.line("into = listOf($intoList),")
+            val needsTargets = stmt.into.any { it.delimiter != null || it.count != null }
+            if (needsTargets) {
+                useImport("org.kobjects.kobalt26.runtime.ops.UnstringTarget")
+                val targetList = stmt.into.joinToString(", ") { t ->
+                    val parts = buildList {
+                        add(renderFieldRef(t.field))
+                        t.delimiter?.let { add("delimiter = ${renderFieldRef(it)}") }
+                        t.count?.let { add("count = ${renderFieldRef(it)}") }
+                    }
+                    "UnstringTarget(${parts.joinToString(", ")})"
+                }
+                out.line("into = listOf($targetList),")
+            } else {
+                val intoList = stmt.into.joinToString(", ") { renderFieldRef(it.field) }
+                out.line("into = listOf($intoList),")
+            }
             stmt.pointer?.let { out.line("pointer = ${renderFieldRef(it)},") }
             stmt.tallying?.let { out.line("tallying = ${renderFieldRef(it)},") }
             emitHandlerPair(stmt.overflow, "onOverflow", "notOnOverflow")
@@ -349,7 +379,8 @@ internal class StatementEmitter(
 
     private fun emitInspect(stmt: StatementIr.InspectStmt) {
         val target = renderFieldRef(stmt.target)
-        for (t in stmt.tallying) {
+        if (stmt.tallying.size == 1) {
+            val t = stmt.tallying.single()
             useImport("org.kobjects.kobalt26.runtime.ops.InspectMode")
             val parts = buildList {
                 add(target)
@@ -360,8 +391,24 @@ internal class StatementEmitter(
                 t.after?.let { add("after = ${renderExpr(it)}") }
             }
             out.line("inspectTallying(${parts.joinToString(", ")})")
+        } else if (stmt.tallying.size > 1) {
+            useImport("org.kobjects.kobalt26.runtime.ops.InspectMode")
+            useImport("org.kobjects.kobalt26.runtime.ops.InspectTallyClause")
+            out.block("inspectTallying($target, listOf(", "))") {
+                for (t in stmt.tallying) {
+                    val parts = buildList {
+                        add("counter = ${renderFieldRef(t.counter)}")
+                        add("mode = InspectMode.${t.mode}")
+                        t.pattern?.let { add("pattern = ${renderExpr(it)}") }
+                        t.before?.let { add("before = ${renderExpr(it)}") }
+                        t.after?.let { add("after = ${renderExpr(it)}") }
+                    }
+                    out.line("InspectTallyClause(${parts.joinToString(", ")}),")
+                }
+            }
         }
-        for (r in stmt.replacing) {
+        if (stmt.replacing.size == 1) {
+            val r = stmt.replacing.single()
             useImport("org.kobjects.kobalt26.runtime.ops.InspectMode")
             val parts = buildList {
                 add(target)
@@ -372,6 +419,21 @@ internal class StatementEmitter(
                 r.after?.let { add("after = ${renderExpr(it)}") }
             }
             out.line("inspectReplacing(${parts.joinToString(", ")})")
+        } else if (stmt.replacing.size > 1) {
+            useImport("org.kobjects.kobalt26.runtime.ops.InspectMode")
+            useImport("org.kobjects.kobalt26.runtime.ops.InspectReplaceClause")
+            out.block("inspectReplacing($target, listOf(", "))") {
+                for (r in stmt.replacing) {
+                    val parts = buildList {
+                        add("mode = InspectMode.${r.mode}")
+                        r.pattern?.let { add("pattern = ${renderExpr(it)}") }
+                        add("by = ${renderExpr(r.by)}")
+                        r.before?.let { add("before = ${renderExpr(it)}") }
+                        r.after?.let { add("after = ${renderExpr(it)}") }
+                    }
+                    out.line("InspectReplaceClause(${parts.joinToString(", ")}),")
+                }
+            }
         }
         stmt.converting?.let { c ->
             val parts = buildList {
@@ -404,13 +466,22 @@ internal class StatementEmitter(
     }
 
     private fun emitEvaluate(stmt: StatementIr.Evaluate) {
-        val isEvalTrue = stmt.subject == ExprIr.BoolLit(true)
         out.block("when {") {
             for (branch in stmt.branches) {
-                val cond = if (isEvalTrue) {
-                    renderExpr(branch.match)
+                val clauseConds = branch.clauses.map { clause ->
+                    val checks = clause.mapIndexedNotNull { idx, obj ->
+                        renderEvalCheck(stmt.subjects[idx], obj)
+                    }
+                    when (checks.size) {
+                        0 -> "true"
+                        1 -> checks.single()
+                        else -> "(${checks.joinToString(" && ")})"
+                    }
+                }
+                val cond = if (clauseConds.size == 1) {
+                    clauseConds.single()
                 } else {
-                    "${renderExpr(stmt.subject)}.isEqualTo(${renderExpr(branch.match)})"
+                    clauseConds.joinToString(" || ")
                 }
                 out.block("$cond -> {") { emitStatements(branch.body) }
             }
@@ -420,10 +491,32 @@ internal class StatementEmitter(
         }
     }
 
+    private fun renderEvalCheck(subject: EvalSubjectIr, obj: EvalObjectIr): String? = when (obj) {
+        EvalObjectIr.AnyMatch -> null
+        is EvalObjectIr.ValueMatch -> when {
+            subject.expr == ExprIr.BoolLit(true) -> renderExpr(obj.value)
+            subject.expr == ExprIr.BoolLit(false) -> "!(${renderExpr(obj.value)})"
+            subject.isBoolean -> when (obj.value) {
+                ExprIr.BoolLit(true) -> renderExpr(subject.expr)
+                ExprIr.BoolLit(false) -> "!(${renderExpr(subject.expr)})"
+                else -> "(${renderExpr(subject.expr)} == ${renderExpr(obj.value)})"
+            }
+            obj.thru != null -> {
+                val s = renderExpr(subject.expr)
+                val range = "($s >= ${renderExpr(obj.value)} && $s <= ${renderExpr(obj.thru)})"
+                if (obj.negated) "!$range" else range
+            }
+            else -> {
+                val eq = "${renderReceiver(subject.expr)}.isEqualTo(${renderExpr(obj.value)})"
+                if (obj.negated) "!$eq" else eq
+            }
+        }
+    }
+
     private fun emitPerform(stmt: StatementIr.Perform) {
-        val target = "::${IdentifierMapper.toKotlinIdentifier(stmt.target)}"
+        val target = "::${resolveParaFn(stmt.target, currentSection)}"
         val thruPart = stmt.thru?.let {
-            ", thru = ::${IdentifierMapper.toKotlinIdentifier(it)}"
+            ", thru = ::${resolveParaFn(it, currentSection)}"
         } ?: ""
         emitPerformControl(stmt.control, targetArg = "$target$thruPart", body = null)
     }

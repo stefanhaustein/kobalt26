@@ -22,11 +22,17 @@ internal class ExpressionParser(
 
     private var conditionNames: Set<String> = emptySet()
     private var classNames: Set<String> = emptySet()
+    private var decimalPointIsComma: Boolean = false
     private var lastRel: RelationContext? = null
 
-    fun configure(conditionNames: Set<String>, classNames: Set<String>) {
+    fun configure(
+        conditionNames: Set<String>,
+        classNames: Set<String>,
+        decimalPointIsComma: Boolean = false,
+    ) {
         this.conditionNames = conditionNames
         this.classNames = classNames
+        this.decimalPointIsComma = decimalPointIsComma
     }
 
     private val arithParser = PrattParser<Scanner<CobolTokenType>, Unit, ExprIr>(
@@ -126,7 +132,7 @@ internal class ExpressionParser(
         return ExprIr.Binary(rel.op, rel.subject, expr)
     }
 
-    private fun isBooleanExpr(expr: ExprIr): Boolean = when (expr) {
+    internal fun isBooleanExpr(expr: ExprIr): Boolean = when (expr) {
         is ExprIr.BoolLit,
         is ExprIr.ClassTest,
         is ExprIr.UserClassTest,
@@ -275,7 +281,7 @@ internal class ExpressionParser(
     }
 
     fun parseAtomExpr(): ExprIr {
-        tryParseLiteral(scanner)?.let { return it }
+        tryParseLiteral(scanner, decimalPointIsComma)?.let { return it }
         val tok = scanner.current
         return when {
             tok.type == CobolTokenType.WORD && tok.text == "TRUE" -> {
@@ -300,11 +306,12 @@ internal class ExpressionParser(
         val subscripts = mutableListOf<ExprIr>()
         var refMod: RefModIr? = null
         if (scanner.tryConsume("(")) {
-            val first = parseSubscriptExpr()
-            if (scanner.tryConsume(":")) {
-                refMod = parseRefModTail(first)
+            if (hasColonAtTopLevel()) {
+                val start = arithParser.parseExpression(scanner, Unit)
+                scanner.consume(":")
+                refMod = parseRefModTail(start)
             } else {
-                subscripts.add(first)
+                subscripts.add(parseSubscriptExpr())
                 while (!scanner.eof && !scanner.isSymbol(")")) {
                     scanner.tryConsume(",")
                     subscripts.add(parseSubscriptExpr())
@@ -323,6 +330,23 @@ internal class ExpressionParser(
             subscripts = subscripts,
             refMod = refMod,
         )
+    }
+
+    private fun hasColonAtTopLevel(): Boolean {
+        var depth = 0
+        var k = 0
+        while (true) {
+            val tok = scanner.lookAhead(k)
+            if (tok.type == CobolTokenType.EOF) return false
+            if (tok.type == CobolTokenType.SYMBOL) {
+                when (tok.text) {
+                    "(" -> depth++
+                    ")" -> if (depth == 0) return false else depth--
+                    ":" -> if (depth == 0) return true
+                }
+            }
+            k++
+        }
     }
 
     private fun parseRefModTail(start: ExprIr): RefModIr {
@@ -377,7 +401,10 @@ internal fun Scanner<CobolTokenType>.tryConsumeAny(vararg words: String): Boolea
 internal fun Scanner<CobolTokenType>.isSymbol(sym: String): Boolean =
     current.type == CobolTokenType.SYMBOL && current.text == sym
 
-internal fun tryParseLiteral(scanner: Scanner<CobolTokenType>): LiteralIr? {
+internal fun tryParseLiteral(
+    scanner: Scanner<CobolTokenType>,
+    decimalPointIsComma: Boolean = false,
+): LiteralIr? {
     val tok = scanner.current
     return when {
         tok.type == CobolTokenType.STRING -> {
@@ -388,14 +415,17 @@ internal fun tryParseLiteral(scanner: Scanner<CobolTokenType>): LiteralIr? {
             scanner.consume()
             LiteralIr.NumberLit(tok.text)
         }
+        decimalPointIsComma && isLeadingCommaDecimal(scanner) -> {
+            LiteralIr.NumberLit(parseUnsignedNumericLiteral(scanner, decimalPointIsComma))
+        }
         tok.text == "+" || tok.text == "-" -> {
             val sign = scanner.consume().text
-            val num = scanner.consume().text
-            LiteralIr.NumberLit(sign + num)
+            val unsigned = parseUnsignedNumericLiteral(scanner, decimalPointIsComma)
+            LiteralIr.NumberLit(sign + unsigned)
         }
         tok.type == CobolTokenType.WORD && tok.text == "ALL" -> {
             scanner.consume()
-            when (val inner = tryParseLiteral(scanner)) {
+            when (val inner = tryParseLiteral(scanner, decimalPointIsComma)) {
                 is LiteralIr.StringLit -> LiteralIr.AllLit(inner.text)
                 else -> inner ?: throw scanner.exception("Expected literal after ALL")
             }
@@ -405,11 +435,47 @@ internal fun tryParseLiteral(scanner: Scanner<CobolTokenType>): LiteralIr? {
             LiteralIr.Figurative(requireNotNull(parseFigurative(tok.text)))
         }
         tok.type == CobolTokenType.WORD && tok.text.all(Char::isDigit) -> {
-            scanner.consume()
-            LiteralIr.NumberLit(tok.text)
+            LiteralIr.NumberLit(parseUnsignedNumericLiteral(scanner, decimalPointIsComma))
         }
         else -> null
     }
+}
+
+private fun isLeadingCommaDecimal(scanner: Scanner<CobolTokenType>): Boolean {
+    val tok = scanner.current
+    if (tok.type != CobolTokenType.SYMBOL || tok.text != ",") return false
+    val next = scanner.lookAhead(1)
+    return next.pos == tok.pos + 1
+        && next.type == CobolTokenType.WORD
+        && next.text.all(Char::isDigit)
+}
+
+private fun parseUnsignedNumericLiteral(
+    scanner: Scanner<CobolTokenType>,
+    decimalPointIsComma: Boolean,
+): String {
+    if (decimalPointIsComma && isLeadingCommaDecimal(scanner)) {
+        scanner.consume()
+        return ".${scanner.consume().text}"
+    }
+    val num = scanner.consume()
+    if (decimalPointIsComma && num.type == CobolTokenType.WORD && num.text.all(Char::isDigit)) {
+        val comma = scanner.current
+        if (comma.type == CobolTokenType.SYMBOL && comma.text == ","
+            && comma.pos == num.pos + num.text.length
+        ) {
+            val frac = scanner.lookAhead(1)
+            if (frac.pos == comma.pos + 1
+                && frac.type == CobolTokenType.WORD
+                && frac.text.all(Char::isDigit)
+            ) {
+                scanner.consume()
+                scanner.consume()
+                return "${num.text}.${frac.text}"
+            }
+        }
+    }
+    return num.text
 }
 
 internal fun unquoteCobol(quoted: String): String {

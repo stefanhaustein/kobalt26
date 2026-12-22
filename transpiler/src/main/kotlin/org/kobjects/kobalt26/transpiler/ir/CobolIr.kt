@@ -75,6 +75,38 @@ enum class InspectModeIr {
     FIRST,
 }
 
+enum class InitializeCategoryIr {
+    ALPHABETIC,
+    ALPHANUMERIC,
+    NUMERIC,
+    ALPHANUMERIC_EDITED,
+    NUMERIC_EDITED,
+}
+
+data class ParaRefIr(
+    val name: String,
+    val section: String? = null,
+)
+
+data class EvalSubjectIr(
+    val expr: ExprIr,
+    val isBoolean: Boolean = false,
+)
+
+sealed interface EvalObjectIr {
+    data object AnyMatch : EvalObjectIr
+    data class ValueMatch(
+        val value: ExprIr,
+        val thru: ExprIr? = null,
+        val negated: Boolean = false,
+    ) : EvalObjectIr
+}
+
+data class EvalBranchIr(
+    val clauses: List<List<EvalObjectIr>>,
+    val body: List<StatementIr>,
+)
+
 data class FileSelectIr(
     val fileName: String,
     val assignTo: String,
@@ -151,6 +183,12 @@ data class StringPartIr(
 data class UnstringDelimIr(
     val value: ExprIr,
     val all: Boolean = false,
+)
+
+data class UnstringTargetIr(
+    val field: FieldRefIr,
+    val delimiter: FieldRefIr? = null,
+    val count: FieldRefIr? = null,
 )
 
 data class InspectTallyIr(
@@ -270,7 +308,10 @@ sealed interface StatementIr {
     ) : StatementIr {
         override fun childStatementLists() = sizeError.statementLists()
     }
-    data class Initialize(val targets: List<FieldRefIr>) : StatementIr
+    data class Initialize(
+        val targets: List<FieldRefIr>,
+        val replacing: List<Pair<InitializeCategoryIr, ExprIr>> = emptyList(),
+    ) : StatementIr
     data class Compute(
         val targets: List<ArithTargetIr>,
         val expression: ExprIr,
@@ -296,7 +337,7 @@ sealed interface StatementIr {
     data class UnstringStmt(
         val source: ExprIr,
         val delimiters: List<UnstringDelimIr> = emptyList(),
-        val into: List<FieldRefIr>,
+        val into: List<UnstringTargetIr>,
         val pointer: FieldRefIr? = null,
         val tallying: FieldRefIr? = null,
         val overflow: HandlerPairIr = HandlerPairIr(),
@@ -326,15 +367,15 @@ sealed interface StatementIr {
         override fun childStatementLists() = listOf(thenBranch, elseBranch)
     }
     data class Evaluate(
-        val subject: ExprIr,
-        val branches: List<WhenBranchIr>,
+        val subjects: List<EvalSubjectIr>,
+        val branches: List<EvalBranchIr>,
         val otherBranch: List<StatementIr> = emptyList(),
     ) : StatementIr {
         override fun childStatementLists() = branches.map { it.body } + listOf(otherBranch)
     }
     data class Perform(
-        val target: String,
-        val thru: String? = null,
+        val target: ParaRefIr,
+        val thru: ParaRefIr? = null,
         val control: PerformControlIr = PerformControlIr(),
     ) : StatementIr
     data class InlinePerform(
@@ -356,8 +397,8 @@ sealed interface StatementIr {
         val from: ExprIr? = null,
     ) : StatementIr
     data class Close(val fileNames: List<String>) : StatementIr
-    data class GoTo(val target: String) : StatementIr
-    data class GoToDepending(val targets: List<String>, val selector: FieldRefIr) : StatementIr
+    data class GoTo(val target: ParaRefIr) : StatementIr
+    data class GoToDepending(val targets: List<ParaRefIr>, val selector: FieldRefIr) : StatementIr
     data class SentenceBlock(val statements: List<StatementIr>) : StatementIr {
         override fun childStatementLists() = listOf(statements)
     }
@@ -416,4 +457,6 @@ data class CobolProgramIr(
     val programCollatingAlphabet: List<AlphabetEntryIr>? = null,
     val userClasses: List<UserClassIr> = emptyList(),
     val switches: List<SwitchIr> = emptyList(),
+    val currencySymbol: Char = '$',
+    val decimalPointIsComma: Boolean = false,
 )

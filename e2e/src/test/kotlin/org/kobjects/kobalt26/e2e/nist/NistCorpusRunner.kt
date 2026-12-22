@@ -71,9 +71,15 @@ object NistCorpusRunner {
         for ((name, rawSource) in programs) {
             val prepared = substituteNistPlaceholders(rawSource)
             val className = IdentifierMapper.toClassName(name)
+            if (programs.size == 1) {
+                Files.writeString(genRoot.resolve("$className.cob"), prepared)
+            }
             val ktSource = try {
                 CobolTranspiler.transpile(prepared, packageName = "nist.gen", className = className)
             } catch (e: Throwable) {
+                if (programs.size == 1) {
+                    println("  TRANSPILE ERROR: ${e.message}")
+                }
                 val key = summarizeError(e)
                 transpileErrors.getOrPut(key) { mutableListOf() }.add(name)
                 continue
@@ -148,9 +154,9 @@ object NistCorpusRunner {
             println("NIST Executed with FAIL* or no PASS (${nistFailures.size}):")
             nistFailures.forEach { println("  $it") }
         }
-        printBuckets("Top compile failures", compileErrors, 15)
-        printBuckets("Top runtime failures", runtimeErrors, 15)
-        printBuckets("Top transpile failures", transpileErrors, 10)
+        printBuckets("Top compile failures", compileErrors, 30)
+        printBuckets("Top runtime failures", runtimeErrors, 30)
+        printBuckets("Top transpile failures", transpileErrors, 30)
     }
 
     private fun printBuckets(

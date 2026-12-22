@@ -16,7 +16,7 @@ class CobolField(
         when (init) {
             is FigurativeConstant -> assignFigurative(init)
             is AllLiteral -> assignAll(init)
-            is String -> if (pic.isEdited) writeEncoded(init) else assignString(init)
+            is String -> if (pic.isNumeric) assignString(init) else writeEncoded(init)
             is Number -> assignDecimal(init.toCobolDecimal())
             else -> throw IllegalArgumentException("Unsupported initial value: $init")
         }
@@ -24,11 +24,29 @@ class CobolField(
 
     override fun initializeDefault() {
         ensureBound()
-        if (pic.isNumeric) {
+        if (pic.isNumericOrEdited) {
             assignDecimal(BigDecimal.ZERO)
         } else {
             assignFigurative(FigurativeConstant.SPACES)
         }
+    }
+
+    override fun initializeReplacing(
+        replacements: Map<InitializeCategory, Any>,
+        assign: (CobolField, Any) -> Unit,
+    ) {
+        ensureBound()
+        val category = when (pic.category) {
+            PicCategory.ALPHANUMERIC -> {
+                if (pic.isAlphabetic) InitializeCategory.ALPHABETIC
+                else InitializeCategory.ALPHANUMERIC
+            }
+            PicCategory.ALPHANUMERIC_EDITED -> InitializeCategory.ALPHANUMERIC_EDITED
+            PicCategory.NUMERIC -> InitializeCategory.NUMERIC
+            PicCategory.NUMERIC_EDITED -> InitializeCategory.NUMERIC_EDITED
+        }
+        val replacement = replacements[category] ?: return
+        assign(this, replacement)
     }
 
     fun stringValue(): String = rawText()

@@ -9,6 +9,7 @@ import org.kobjects.kobalt26.transpiler.ir.InspectTallyIr
 import org.kobjects.kobalt26.transpiler.ir.StatementIr
 import org.kobjects.kobalt26.transpiler.ir.StringPartIr
 import org.kobjects.kobalt26.transpiler.ir.UnstringDelimIr
+import org.kobjects.kobalt26.transpiler.ir.UnstringTargetIr
 import org.kobjects.kobalt26.transpiler.ir.WhenBranchIr
 
 internal class StringAndTableParser(
@@ -61,7 +62,20 @@ internal class StringAndTableParser(
         }
         scanner.consume("INTO")
         val into = proc.parseOperandList("WITH", "POINTER", "TALLYING", "ON", "OVERFLOW", "NOT") {
-            expr.parseFieldRef()
+            val field = expr.parseFieldRef()
+            val delim = if (scanner.tryConsume("DELIMITER")) {
+                scanner.tryConsume("IN")
+                expr.parseFieldRef()
+            } else {
+                null
+            }
+            val count = if (scanner.tryConsume("COUNT")) {
+                scanner.tryConsume("IN")
+                expr.parseFieldRef()
+            } else {
+                null
+            }
+            UnstringTargetIr(field, delim, count)
         }
         var pointer: FieldRefIr? = null
         var tallying: FieldRefIr? = null
@@ -109,25 +123,54 @@ internal class StringAndTableParser(
             while (!proc.isAtOperandEnd("REPLACING", "CONVERTING")) {
                 val counter = expr.parseFieldRef()
                 scanner.consume("FOR")
-                while (!proc.isAtOperandEnd("REPLACING", "CONVERTING")
-                    && peekInspectMode() != null
-                ) {
-                    val mode = parseInspectMode()
-                    val pattern =
-                        if (mode == InspectModeIr.CHARACTERS) null else expr.parseAtomExpr()
+                var currentMode: InspectModeIr? = null
+                while (!proc.isAtOperandEnd("REPLACING", "CONVERTING")) {
+                    val nextMode = peekInspectMode()
+                    if (nextMode != null) {
+                        currentMode = parseInspectMode()
+                        if (currentMode == InspectModeIr.CHARACTERS) {
+                            val (before, after) = parseBeforeAfter()
+                            tallying.add(
+                                InspectTallyIr(
+                                    counter, InspectModeIr.CHARACTERS, null, before, after,
+                                )
+                            )
+                            currentMode = null
+                            continue
+                        }
+                    } else if (currentMode == null || looksLikeTallyCounter()) {
+                        break
+                    }
+                    val pattern = expr.parseAtomExpr()
                     val (before, after) = parseBeforeAfter()
-                    tallying.add(InspectTallyIr(counter, mode, pattern, before, after))
+                    tallying.add(InspectTallyIr(counter, currentMode, pattern, before, after))
                 }
             }
         }
         if (scanner.tryConsume("REPLACING")) {
-            while (!proc.isAtOperandEnd() && peekInspectMode() != null) {
-                val mode = parseInspectMode()
-                val pattern = if (mode == InspectModeIr.CHARACTERS) null else expr.parseAtomExpr()
+            var currentMode: InspectModeIr? = null
+            while (!proc.isAtOperandEnd()) {
+                val nextMode = peekInspectMode()
+                if (nextMode != null) {
+                    currentMode = parseInspectMode()
+                    if (currentMode == InspectModeIr.CHARACTERS) {
+                        scanner.consume("BY")
+                        val by = expr.parseAtomExpr()
+                        val (before, after) = parseBeforeAfter()
+                        replacing.add(
+                            InspectReplaceIr(InspectModeIr.CHARACTERS, null, by, before, after)
+                        )
+                        currentMode = null
+                        continue
+                    }
+                } else if (currentMode == null) {
+                    break
+                }
+                val pattern = expr.parseAtomExpr()
                 scanner.consume("BY")
                 val by = expr.parseAtomExpr()
                 val (before, after) = parseBeforeAfter()
-                replacing.add(InspectReplaceIr(mode, pattern, by, before, after))
+                replacing.add(InspectReplaceIr(currentMode, pattern, by, before, after))
             }
         }
         if (scanner.tryConsume("CONVERTING")) {
@@ -138,6 +181,32 @@ internal class StringAndTableParser(
             converting = InspectConvertIr(from, to, before, after)
         }
         return StatementIr.InspectStmt(target, tallying, replacing, converting)
+    }
+
+    private fun looksLikeTallyCounter(): Boolean {
+        if (scanner.current.type != CobolTokenType.WORD) return false
+        var k = 1
+        while (scanner.lookAhead(k).let {
+                it.type == CobolTokenType.WORD && (it.text == "OF" || it.text == "IN")
+            }
+        ) {
+            k += 2
+        }
+        while (scanner.lookAhead(k).let { it.type == CobolTokenType.SYMBOL && it.text == "(" }) {
+            var depth = 0
+            while (true) {
+                val tok = scanner.lookAhead(k++)
+                if (tok.type == CobolTokenType.EOF) return false
+                if (tok.type == CobolTokenType.SYMBOL && tok.text == "(") {
+                    depth++
+                } else if (tok.type == CobolTokenType.SYMBOL && tok.text == ")") {
+                    depth--
+                    if (depth == 0) break
+                }
+            }
+        }
+        val next = scanner.lookAhead(k)
+        return next.type == CobolTokenType.WORD && next.text == "FOR"
     }
 
     fun parseSearch(): StatementIr.Search {

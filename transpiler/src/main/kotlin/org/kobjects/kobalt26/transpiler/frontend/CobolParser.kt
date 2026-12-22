@@ -26,7 +26,17 @@ class CobolParser(
         val collatingAlphabet: List<AlphabetEntryIr>? = null,
         val userClasses: List<UserClassIr> = emptyList(),
         val switches: List<SwitchIr> = emptyList(),
+        val currencySymbol: Char = '$',
+        val decimalPointIsComma: Boolean = false,
     )
+
+    private class SpecialNamesState {
+        val alphabets = mutableMapOf<String, List<AlphabetEntryIr>?>()
+        val userClasses = mutableListOf<UserClassIr>()
+        val switches = mutableListOf<SwitchIr>()
+        var currencySymbol: Char = '$'
+        var decimalPointIsComma: Boolean = false
+    }
 
     fun parseProgram(): CobolProgramIr {
         val programId = parseIdentificationDivision()
@@ -35,6 +45,7 @@ class CobolParser(
         } else {
             EnvDivisionResult()
         }
+        dataParser.configure(decimalPointIsComma = env.decimalPointIsComma)
         val (fileDescs, workingStorage, linkageSection) = if (scanner.isWord("DATA")) {
             dataParser.parseDataDivision()
         } else {
@@ -55,7 +66,11 @@ class CobolParser(
             sw.offStatusName?.let(conditionNames::add)
         }
         val classNames = env.userClasses.mapTo(mutableSetOf()) { it.name }
-        exprParser.configure(conditionNames, classNames)
+        exprParser.configure(
+            conditionNames,
+            classNames,
+            decimalPointIsComma = env.decimalPointIsComma,
+        )
 
         val (usingParams, paragraphs) = if (scanner.isWord("PROCEDURE")) {
             procParser.parseProcedureDivision()
@@ -73,6 +88,8 @@ class CobolParser(
             programCollatingAlphabet = env.collatingAlphabet,
             userClasses = env.userClasses,
             switches = env.switches,
+            currencySymbol = env.currencySymbol,
+            decimalPointIsComma = env.decimalPointIsComma,
         )
         return SymbolResolver(raw).resolve()
     }
@@ -103,16 +120,14 @@ class CobolParser(
         scanner.consume(".")
         val selects = mutableListOf<FileSelectIr>()
         var collatingName: String? = null
-        val alphabets = mutableMapOf<String, List<AlphabetEntryIr>?>()
-        val userClasses = mutableListOf<UserClassIr>()
-        val switches = mutableListOf<SwitchIr>()
+        val special = SpecialNamesState()
         while (!scanner.eof && !scanner.isWord("DATA") && !scanner.isWord("PROCEDURE")) {
             when {
                 scanner.isWord("OBJECT-COMPUTER") -> {
                     collatingName = parseObjectComputer() ?: collatingName
                 }
                 scanner.isWord("SPECIAL-NAMES") -> {
-                    parseSpecialNames(alphabets, userClasses, switches)
+                    parseSpecialNames(special)
                 }
                 scanner.isWord("INPUT-OUTPUT") -> {
                     scanner.consume("INPUT-OUTPUT")
@@ -131,9 +146,11 @@ class CobolParser(
         }
         return EnvDivisionResult(
             fileSelects = selects,
-            collatingAlphabet = collatingName?.let { alphabets[it] },
-            userClasses = userClasses,
-            switches = switches,
+            collatingAlphabet = collatingName?.let { special.alphabets[it] },
+            userClasses = special.userClasses,
+            switches = special.switches,
+            currencySymbol = special.currencySymbol,
+            decimalPointIsComma = special.decimalPointIsComma,
         )
     }
 
@@ -155,11 +172,7 @@ class CobolParser(
         return collatingName
     }
 
-    private fun parseSpecialNames(
-        alphabets: MutableMap<String, List<AlphabetEntryIr>?>,
-        userClasses: MutableList<UserClassIr>,
-        switches: MutableList<SwitchIr>,
-    ) {
+    private fun parseSpecialNames(special: SpecialNamesState) {
         scanner.consume("SPECIAL-NAMES")
         scanner.consume(".")
         while (!scanner.eof && !scanner.isSymbol(".") && !isEnvHeaderStart()) {
@@ -167,24 +180,38 @@ class CobolParser(
                 scanner.tryConsume("ALPHABET") -> {
                     val name = scanner.consume(CobolTokenType.WORD).text
                     scanner.tryConsume("IS")
-                    alphabets[name] = parseAlphabetSpec()
+                    special.alphabets[name] = parseAlphabetSpec()
                 }
                 scanner.tryConsume("CLASS") -> {
                     val name = scanner.consume(CobolTokenType.WORD).text
                     scanner.tryConsume("IS")
-                    userClasses.add(UserClassIr(name, parseAlphabetEntries(allowAlso = false)))
+                    special.userClasses.add(
+                        UserClassIr(name, parseAlphabetEntries(allowAlso = false)),
+                    )
                 }
                 scanner.tryConsume("CURRENCY") -> {
                     scanner.tryConsume("SIGN")
                     scanner.tryConsume("IS")
-                    if (!scanner.eof && !scanner.isSymbol(".")) scanner.consume()
+                    if (!scanner.eof && !scanner.isSymbol(".")) {
+                        val tok = scanner.consume()
+                        val raw = if (tok.type == CobolTokenType.STRING) {
+                            unquoteCobol(tok.text)
+                        } else {
+                            tok.text
+                        }
+                        require(raw.length == 1) {
+                            "CURRENCY SIGN must be a single character, got '$raw'"
+                        }
+                        special.currencySymbol = raw[0]
+                    }
                 }
                 scanner.tryConsume("DECIMAL-POINT") -> {
                     scanner.tryConsume("IS")
-                    scanner.tryConsume("COMMA")
+                    scanner.consume("COMMA")
+                    special.decimalPointIsComma = true
                 }
                 scanner.current.type == CobolTokenType.WORD && looksLikeSwitchClause() -> {
-                    switches.add(parseSwitchClause())
+                    special.switches.add(parseSwitchClause())
                 }
                 else -> scanner.consume()
             }

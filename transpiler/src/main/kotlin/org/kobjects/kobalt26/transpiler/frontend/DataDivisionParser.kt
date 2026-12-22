@@ -15,6 +15,12 @@ internal class DataDivisionParser(
     private val copybookResolver: (String) -> String?,
     private val fixedFormat: Boolean,
 ) {
+    private var decimalPointIsComma: Boolean = false
+
+    fun configure(decimalPointIsComma: Boolean) {
+        this.decimalPointIsComma = decimalPointIsComma
+    }
+
     private enum class DataSection {
         FILE,
         WS,
@@ -127,7 +133,7 @@ internal class DataDivisionParser(
             CobolLexer.scanner(copySource, fixedFormat = fixedFormat),
             copybookResolver = copybookResolver,
             fixedFormat = fixedFormat,
-        )
+        ).apply { configure(decimalPointIsComma) }
         val parsed = copyParser.parseCopybook()
         val root = parsed.singleCopybookRootOrNull()
         return if (root != null) {
@@ -299,7 +305,7 @@ internal class DataDivisionParser(
         return sb.toString()
     }
 
-    private fun parseSingleValue(): LiteralIr = tryParseLiteral(scanner)
+    private fun parseSingleValue(): LiteralIr = tryParseLiteral(scanner, decimalPointIsComma)
         ?: throw scanner.exception("Unsupported VALUE literal '${scanner.current.text}'")
 
     private fun parseConditionValues(): ValueSpecIr.ConditionValues {

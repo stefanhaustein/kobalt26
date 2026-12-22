@@ -5,6 +5,7 @@ package org.kobjects.kobalt26.runtime
 import org.kobjects.kobalt26.runtime.data.COMP_3
 import org.kobjects.kobalt26.runtime.data.CobolGroup
 import org.kobjects.kobalt26.runtime.data.HIGH_VALUES
+import org.kobjects.kobalt26.runtime.data.InitializeCategory
 import org.kobjects.kobalt26.runtime.data.LOW_VALUES
 import org.kobjects.kobalt26.runtime.data.SPACES
 import org.kobjects.kobalt26.runtime.data.SignMode
@@ -14,8 +15,10 @@ import org.kobjects.kobalt26.runtime.encoding.CobolEncoding
 import org.kobjects.kobalt26.runtime.encoding.alphabetThru
 import org.kobjects.kobalt26.runtime.encoding.also
 import org.kobjects.kobalt26.runtime.ops.InspectMode
+import org.kobjects.kobalt26.runtime.ops.InspectTallyClause
 import org.kobjects.kobalt26.runtime.ops.StringPart
 import org.kobjects.kobalt26.runtime.ops.UnstringDelimiter
+import org.kobjects.kobalt26.runtime.ops.UnstringTarget
 import org.kobjects.kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -518,5 +521,146 @@ class EditedPicAndVerbsTest {
         prog.setSwitch("SWITCH-1", true)
         prog.run()
         assertEquals("true/false|false/true|TTTTTTTTTTTTTTTTT\n", out.toString())
+    }
+
+    @Test
+    fun currencySignDecimalPointCommaAndUnstringDelimiterCount() {
+        val out = StringBuilder()
+
+        class SpecialEditAndUnstringProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val EURO_AMT by pic("9.999.999,99", decimalPointIsComma = true)
+            val FLOAT_W by pic("WWWWW", currencySymbol = 'W', decimalPointIsComma = true)
+            val FIXED_W by pic(
+                "W9999",
+                blankWhenZero = true,
+                currencySymbol = 'W',
+                decimalPointIsComma = true,
+            )
+            val FLOAT_LT by pic("<(3),<<<.99", currencySymbol = '<')
+            val SRC by pic("X(12)", value = "AA,,BB;CCC  ")
+            val T1 by pic("X(4)", value = SPACES)
+            val D1 by pic("X(2)", value = SPACES)
+            val C1 by pic("99", value = 0)
+            val T2 by pic("X(4)", value = SPACES)
+            val D2 by pic("X(2)", value = SPACES)
+            val C2 by pic("99", value = 0)
+            val T3 by pic("X(4)", value = SPACES)
+            val D3 by pic("X(2)", value = "XX")
+            val C3 by pic("99", value = 0)
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                move(BigDecimal("1234567.89"), to = EURO_AMT)
+                move(12, to = FLOAT_W)
+                move(0, to = FIXED_W)
+                move(BigDecimal("1111.11"), to = FLOAT_LT)
+                unstring(
+                    source = SRC,
+                    delimiters = listOf(
+                        UnstringDelimiter(",", all = true),
+                        UnstringDelimiter(";"),
+                    ),
+                    into = listOf(
+                        UnstringTarget(T1, delimiter = D1, count = C1),
+                        UnstringTarget(T2, delimiter = D2, count = C2),
+                        UnstringTarget(T3, delimiter = D3, count = C3),
+                    ),
+                )
+                display(
+                    EURO_AMT, "|", FLOAT_W, "|[", FIXED_W, "]|", FLOAT_LT,
+                    "|", T1, ":", D1, ":", C1,
+                    "|", T2, ":", D2, ":", C2,
+                    "|", T3, ":", D3, ":", C3,
+                )
+                stopRun()
+            }
+        }
+
+        SpecialEditAndUnstringProg().run()
+        assertEquals(
+            "1.234.567,89|  W12|[     ]| <1,111.11" +
+                "|AA  :, :02|BB  :; :02|CCC :  :05\n",
+            out.toString(),
+        )
+    }
+
+    @Test
+    fun blankWhenZeroJustifiedInitializeReplacingAndMultiInspect() {
+        val out = StringBuilder()
+
+        class SrcGrp : CobolGroup() {
+            init { filler("X(3)", value = "ABC") }
+        }
+
+        class MixGrp : CobolGroup() {
+            val ALPHA_ONLY by pic("A(3)", value = "OLD")
+            val ALNUM by pic("X(3)", value = "123")
+            val NUM by pic("9(3)", value = 456)
+            val ED_NUM by pic("ZZ9", value = "789")
+        }
+
+        class CoreRulesProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val BWZ_NUM by pic("9(4)", value = "0000", blankWhenZero = true)
+            val JUST_INIT by pic("X(4)", value = "XY", justifiedRight = true)
+            val JUST_TGT by pic("A(5)", justifiedRight = true)
+            val SRC_GRP by group(::SrcGrp)
+            val MIX by group(::MixGrp)
+            val SIGNED_D by pic("S9(5)", value = -12345)
+            val C1 by pic("99", value = 0)
+            val C2 by pic("99", value = 0)
+            val AABA by pic("X(4)", value = "AABA")
+            val C3 by pic("99", value = 0)
+            val C4 by pic("99", value = 0)
+            val IDX by pic("9", value = 2)
+            val WORD by pic("X(6)", value = "ABCDEF")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                val initVal = JUST_INIT.stringValue()
+                val bwzInit = BWZ_NUM.stringValue()
+                move(ZEROS, to = BWZ_NUM)
+                move(SRC_GRP, to = JUST_TGT)
+                initialize(
+                    MIX,
+                    replacing = mapOf(
+                        InitializeCategory.ALPHABETIC to "NEW",
+                        InitializeCategory.NUMERIC to 7,
+                    ),
+                )
+                inspectTallying(
+                    SIGNED_D,
+                    listOf(
+                        InspectTallyClause(C1, InspectMode.ALL, pattern = "-"),
+                        InspectTallyClause(C2, InspectMode.ALL, pattern = "5"),
+                    ),
+                )
+                inspectTallying(
+                    AABA,
+                    listOf(
+                        InspectTallyClause(C3, InspectMode.ALL, pattern = "AA"),
+                        InspectTallyClause(C4, InspectMode.ALL, pattern = "A"),
+                    ),
+                )
+                display(
+                    "[", initVal, "]|[", bwzInit, "]|[", BWZ_NUM, "]|[", JUST_TGT, "]",
+                    "|", MIX.ALPHA_ONLY, ":", MIX.ALNUM, ":", MIX.NUM, ":", MIX.ED_NUM,
+                    "|", C1.intValue(), ":", C2.intValue(), ":", C3.intValue(), ":", C4.intValue(),
+                    "|", WORD.slice(IDX + 1, IDX * 2 - 1),
+                )
+                stopRun()
+            }
+        }
+
+        CoreRulesProg().run()
+        assertEquals(
+            "[XY  ]|[0000]|[    ]|[  ABC]|NEW:123:007:789|0:1:1:1|CDE\n",
+            out.toString(),
+        )
     }
 }

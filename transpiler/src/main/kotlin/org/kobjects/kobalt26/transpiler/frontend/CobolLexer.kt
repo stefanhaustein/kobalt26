@@ -15,6 +15,7 @@ enum class CobolTokenType {
 object CobolLexer {
     fun preprocessFixedFormat(source: String): String {
         val logicalLines = mutableListOf<StringBuilder>()
+        var lastCodeLen = 0
         for (rawLine in source.lines()) {
             if (rawLine.length < 7) {
                 logicalLines.add(StringBuilder())
@@ -27,22 +28,37 @@ object CobolLexer {
             }
             val codeArea = rawLine.substring(7, minOf(rawLine.length, 72))
             if (indicator == '-') {
-                val prev = logicalLines.lastOrNull { it.isNotEmpty() }
+                val prev = logicalLines.lastOrNull { it.isNotBlank() }
                 if (prev != null) {
                     val openQuote = findUnclosedQuote(prev)
                     val trimmed = codeArea.trimStart()
-                    if (openQuote != null && trimmed.startsWith(openQuote)) {
+                    val continuedSplitQuote = openQuote == null
+                        && trimmed.isNotEmpty()
+                        && (trimmed[0] == '"' || trimmed[0] == '\'')
+                        && prev.isNotEmpty()
+                        && prev[prev.length - 1] == trimmed[0]
+                    if ((openQuote != null && trimmed.startsWith(openQuote))
+                        || continuedSplitQuote
+                    ) {
                         // Pad previous code area to 65 columns before appending continued string
-                        while (prev.length % 65 != 0 && prev.length < 65) {
-                            prev.append(' ')
+                        val pad = 65 - lastCodeLen
+                        if (pad > 0) {
+                            repeat(pad) { prev.append(' ') }
                         }
                         prev.append(trimmed.substring(1))
                     } else {
+                        while (prev.isNotEmpty() && prev[prev.length - 1] == ' ') {
+                            prev.setLength(prev.length - 1)
+                        }
                         prev.append(trimmed)
                     }
+                    lastCodeLen = codeArea.length
                     logicalLines.add(StringBuilder())
                     continue
                 }
+            }
+            if (codeArea.isNotBlank()) {
+                lastCodeLen = codeArea.length
             }
             logicalLines.add(StringBuilder(codeArea))
         }

@@ -158,26 +158,29 @@ verified against `cobc -std=ibm`.
 
 - **Data division** (runtime): CobolGroup backed by a contiguous byte array, `pic("...")` covering
   X, A, 9, S9, V, P, COMP-3, COMP, SIGN LEADING/TRAILING (including SEPARATE), numeric-edited and
-  alphanumeric-edited masks, BLANK WHEN ZERO, JUSTIFIED RIGHT, REDEFINES, FILLER groups, elementary
-  and group-level 88 conditions (cond88 supporting SET ... TO TRUE, value ranges, and ALL literals),
-  fixed-size 1-based multi-dimensional OCCURS with INDEXED BY (CobolIndex), shared copybook
-  classes, LINKAGE SECTION, and CobolEncoding for EBCDIC, ASCII, and custom ALPHABET / PROGRAM
-  COLLATING SEQUENCE definitions.
+  alphanumeric-edited masks, CURRENCY SIGN, DECIMAL-POINT IS COMMA, BLANK WHEN ZERO, JUSTIFIED
+  RIGHT, REDEFINES, FILLER groups, elementary and group-level 88 conditions (cond88 supporting
+  SET ... TO TRUE, value ranges, and ALL literals), fixed-size 1-based multi-dimensional OCCURS
+  with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE SECTION, and CobolEncoding for
+  EBCDIC, ASCII, and custom ALPHABET / PROGRAM COLLATING SEQUENCE definitions.
 
 - **Control flow** (runtime): Ordered paragraph methods registered via `registerProcedure()`
-  (chunked automatically for large programs) with implicit fall-through, PERFORM, PERFORM ... THRU,
-  PERFORM ... TIMES/UNTIL/VARYING (including WITH TEST BEFORE/AFTER, multi-clause VARYING ... AFTER,
-  and inline PERFORM), GO TO, GO TO ... DEPENDING ON, NEXT SENTENCE, CONTINUE, CALL ... USING (by
-  reference, with persistent WORKING-STORAGE), GOBACK, and STOP RUN.
+  (chunked automatically for large programs) with implicit fall-through, section-qualified
+  paragraph references (OF/IN), PERFORM, PERFORM ... THRU, PERFORM ... TIMES/UNTIL/VARYING
+  (including WITH TEST BEFORE/AFTER, multi-clause VARYING ... AFTER, and inline PERFORM), GO TO,
+  GO TO ... DEPENDING ON, NEXT SENTENCE, CONTINUE, CALL ... USING (by reference, with persistent
+  WORKING-STORAGE), GOBACK, and STOP RUN.
 
-- **Operations** (runtime): MOVE (elementary, group, and CORRESPONDING), INITIALIZE, ADD, SUBTRACT,
-  MULTIPLY, DIVIDE (CORRESPONDING for ADD/SUBTRACT, GIVING, REMAINDER, multi-operand/multi-target,
-  ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR), COMPUTE (including exponentiation `**`), reference
-  modification (slice), STRING, UNSTRING, INSPECT (TALLYING/REPLACING/CONVERTING), SEARCH (including
-  VARYING), encoding-aware comparisons, class conditions (NUMERIC, ALPHABETIC, ALPHABETIC-LOWER,
-  ALPHABETIC-UPPER, and SPECIAL-NAMES CLASS), sign conditions, abbreviated combined relation
-  conditions, SPECIAL-NAMES switches (SET ... TO ON/OFF), IF/ELSE, EVALUATE (via Kotlin when), and
-  DISPLAY.
+- **Operations** (runtime): MOVE (elementary, group, and CORRESPONDING), INITIALIZE (including
+  REPLACING by category), ADD, SUBTRACT, MULTIPLY, DIVIDE (CORRESPONDING for ADD/SUBTRACT, GIVING,
+  REMAINDER, multi-operand/multi-target, ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR), COMPUTE
+  (including exponentiation `**`), reference modification (slice with arithmetic expressions),
+  STRING, UNSTRING (including DELIMITER IN and COUNT IN), INSPECT (single-pass multi-clause
+  TALLYING/REPLACING and CONVERTING), SEARCH (including VARYING), encoding-aware comparisons, class
+  conditions (NUMERIC, ALPHABETIC, ALPHABETIC-LOWER, ALPHABETIC-UPPER, and SPECIAL-NAMES CLASS),
+  sign conditions, abbreviated combined relation conditions, SPECIAL-NAMES switches (SET ... TO
+  ON/OFF), IF/ELSE, EVALUATE (including ALSO, ANY, THRU, NOT, and stacked WHEN clauses via Kotlin
+  when), and DISPLAY (including UPON / WITH NO ADVANCING).
 
 - **Sequential file I/O** (runtime): CobolFileSystem (LocalCobolFileSystem and
   InMemoryCobolFileSystem), SEQUENTIAL (fixed-length records) and LINE SEQUENTIAL files, multiple
@@ -209,10 +212,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 71 | Remaining 24 use out-of-scope or unimplemented features (such as ACCEPT, ALTER, and level-66 RENAMES) |
-| Compiled with kotlinc | 71 | |
-| Executed to completion | 71 | |
-| Passed with 0 `FAIL*` lines | 69 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 82 | Remaining 13 use out-of-scope features (`SEARCH ALL`, `OCCURS DEPENDING ON`, `RENAMES`, `ACCEPT`, and `ALTER`) |
+| Compiled with kotlinc | 82 | |
+| Executed to completion | 82 | |
+| Passed with 0 `FAIL*` lines | 80 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

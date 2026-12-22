@@ -1,8 +1,13 @@
 package org.kobjects.kobalt26.transpiler.frontend
 
+import org.kobjects.kobalt26.transpiler.ir.EvalBranchIr
+import org.kobjects.kobalt26.transpiler.ir.EvalObjectIr
+import org.kobjects.kobalt26.transpiler.ir.EvalSubjectIr
 import org.kobjects.kobalt26.transpiler.ir.ExprIr
 import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.HandlerPairIr
+import org.kobjects.kobalt26.transpiler.ir.InitializeCategoryIr
+import org.kobjects.kobalt26.transpiler.ir.ParaRefIr
 import org.kobjects.kobalt26.transpiler.ir.ParagraphIr
 import org.kobjects.kobalt26.transpiler.ir.PerformControlIr
 import org.kobjects.kobalt26.transpiler.ir.SentenceScope
@@ -219,7 +224,27 @@ internal class ProcedureDivisionParser(
 
     private fun parseInitialize(): StatementIr.Initialize {
         scanner.consume("INITIALIZE")
-        return StatementIr.Initialize(parseOperandList(atLeastOne = true) { expr.parseFieldRef() })
+        val targets = parseOperandList("REPLACING", atLeastOne = true) { expr.parseFieldRef() }
+        val replacing = mutableListOf<Pair<InitializeCategoryIr, ExprIr>>()
+        if (scanner.tryConsume("REPLACING")) {
+            while (!isAtOperandEnd()) {
+                val catTok = scanner.consume(CobolTokenType.WORD).text
+                val cat = when (catTok) {
+                    "ALPHABETIC" -> InitializeCategoryIr.ALPHABETIC
+                    "ALPHANUMERIC" -> InitializeCategoryIr.ALPHANUMERIC
+                    "NUMERIC" -> InitializeCategoryIr.NUMERIC
+                    "ALPHANUMERIC-EDITED" -> InitializeCategoryIr.ALPHANUMERIC_EDITED
+                    "NUMERIC-EDITED" -> InitializeCategoryIr.NUMERIC_EDITED
+                    else -> throw scanner.exception(
+                        "Unsupported INITIALIZE REPLACING category '$catTok'"
+                    )
+                }
+                scanner.tryConsume("DATA")
+                scanner.consume("BY")
+                replacing.add(cat to expr.parseAtomExpr())
+            }
+        }
+        return StatementIr.Initialize(targets, replacing)
     }
 
     private fun parseSet(): StatementIr {
@@ -282,20 +307,61 @@ internal class ProcedureDivisionParser(
 
     private fun parseEvaluate(): StatementIr.Evaluate {
         scanner.consume("EVALUATE")
-        val subject = expr.parseExpr()
-        val branches = mutableListOf<WhenBranchIr>()
+        val subjects = mutableListOf<EvalSubjectIr>()
+        do {
+            val s = expr.parseExpr()
+            subjects.add(EvalSubjectIr(s, expr.isBooleanExpr(s)))
+        } while (scanner.tryConsume("ALSO"))
+
+        val branches = mutableListOf<EvalBranchIr>()
         var otherBranch = emptyList<StatementIr>()
         while (scanner.tryConsume("WHEN")) {
             if (scanner.tryConsume("OTHER")) {
                 otherBranch = parseStatementsUntil("END-EVALUATE")
-            } else {
-                val match = expr.parseExpr()
-                val body = parseStatementsUntil("WHEN", "END-EVALUATE")
-                branches.add(WhenBranchIr(match, body))
+                break
             }
+            val clauses = mutableListOf(parseEvalObjects(subjects))
+            while (scanner.isWord("WHEN") && scanner.lookAhead(1).text != "OTHER") {
+                scanner.consume("WHEN")
+                clauses.add(parseEvalObjects(subjects))
+            }
+            val body = parseStatementsUntil("WHEN", "END-EVALUATE")
+            branches.add(EvalBranchIr(clauses, body))
         }
         scanner.tryConsume("END-EVALUATE")
-        return StatementIr.Evaluate(subject, branches, otherBranch)
+        return StatementIr.Evaluate(subjects, branches, otherBranch)
+    }
+
+    private fun parseEvalObjects(subjects: List<EvalSubjectIr>): List<EvalObjectIr> {
+        val objs = mutableListOf<EvalObjectIr>()
+        var idx = 0
+        do {
+            val subj = subjects.getOrNull(idx)
+            objs.add(parseEvalObject(subj))
+            idx++
+        } while (scanner.tryConsume("ALSO"))
+        return objs
+    }
+
+    private fun parseEvalObject(subject: EvalSubjectIr?): EvalObjectIr {
+        if (scanner.tryConsume("ANY")) return EvalObjectIr.AnyMatch
+        if (subject != null && subject.isBoolean) {
+            return EvalObjectIr.ValueMatch(expr.parseExpr())
+        }
+        val negated = scanner.tryConsume("NOT")
+        val first = expr.parseExpr()
+        val thru = if (scanner.tryConsumeAny("THRU", "THROUGH")) expr.parseExpr() else null
+        return EvalObjectIr.ValueMatch(first, thru, negated)
+    }
+
+    private fun parseParaRef(): ParaRefIr {
+        val name = scanner.consume(CobolTokenType.WORD).text
+        val section = if (scanner.tryConsumeAny("OF", "IN")) {
+            scanner.consume(CobolTokenType.WORD).text
+        } else {
+            null
+        }
+        return ParaRefIr(name, section)
     }
 
     private fun parsePerformControl(): PerformControlIr {
@@ -324,9 +390,9 @@ internal class ProcedureDivisionParser(
             scanner.consume("END-PERFORM")
             return StatementIr.InlinePerform(control = ctrl, body = body)
         }
-        val target = scanner.consume(CobolTokenType.WORD).text
+        val target = parseParaRef()
         val thru = if (scanner.tryConsumeAny("THRU", "THROUGH")) {
-            scanner.consume(CobolTokenType.WORD).text
+            parseParaRef()
         } else {
             null
         }
@@ -395,9 +461,7 @@ internal class ProcedureDivisionParser(
     private fun parseGoTo(): StatementIr {
         scanner.consume("GO")
         scanner.tryConsume("TO")
-        val targets = parseOperandList("DEPENDING", atLeastOne = true) {
-            scanner.consume(CobolTokenType.WORD).text
-        }
+        val targets = parseOperandList("DEPENDING", atLeastOne = true) { parseParaRef() }
         if (scanner.tryConsume("DEPENDING")) {
             scanner.tryConsume("ON")
             return StatementIr.GoToDepending(targets, expr.parseFieldRef())
@@ -424,7 +488,16 @@ internal class ProcedureDivisionParser(
 
     private fun parseDisplay(): StatementIr.Display {
         scanner.consume("DISPLAY")
-        return StatementIr.Display(parseOperandList { expr.parseAtomExpr() })
+        val items = parseOperandList("UPON", "WITH", "NO") { expr.parseAtomExpr() }
+        if (scanner.tryConsume("UPON")) {
+            scanner.consume(CobolTokenType.WORD)
+        }
+        if (scanner.isWord("WITH") || scanner.isWord("NO")) {
+            scanner.tryConsume("WITH")
+            scanner.consume("NO")
+            scanner.consume("ADVANCING")
+        }
+        return StatementIr.Display(items)
     }
 
     companion object {

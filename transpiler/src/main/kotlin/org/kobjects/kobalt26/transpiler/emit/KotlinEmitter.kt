@@ -7,6 +7,7 @@ import org.kobjects.kobalt26.transpiler.ir.ConditionEntryIr
 import org.kobjects.kobalt26.transpiler.ir.DataItemIr
 import org.kobjects.kobalt26.transpiler.ir.FileOrgIr
 import org.kobjects.kobalt26.transpiler.ir.LiteralIr
+import org.kobjects.kobalt26.transpiler.ir.ParaRefIr
 import org.kobjects.kobalt26.transpiler.ir.ParagraphIr
 import org.kobjects.kobalt26.transpiler.ir.SignModeIr
 import org.kobjects.kobalt26.transpiler.ir.UsageIr
@@ -21,7 +22,10 @@ class KotlinEmitter(
     private val hoistedClasses = mutableListOf<String>()
     private val usedClassNames = mutableSetOf<String>()
     private var rootClassName: String = ""
-    private val stmtEmitter = StatementEmitter(body, ::useImport)
+    private var currencySymbol: Char = '$'
+    private var decimalPointIsComma: Boolean = false
+    private var paraEntries: List<ParagraphEntry> = emptyList()
+    private val stmtEmitter = StatementEmitter(body, ::useImport, ::resolveParaFn)
 
     fun emitCopybook(item: DataItemIr): String {
         reset()
@@ -43,6 +47,8 @@ class KotlinEmitter(
 
     fun emit(program: CobolProgramIr): String {
         reset()
+        currencySymbol = program.currencySymbol
+        decimalPointIsComma = program.decimalPointIsComma
         val className = classNameOverride ?: IdentifierMapper.toClassName(program.programId)
         rootClassName = className
         usedClassNames.add(className)
@@ -149,14 +155,19 @@ class KotlinEmitter(
         if (hasData && program.paragraphs.isNotEmpty()) {
             body.line()
         }
-        val paraEntries = disambiguateParagraphs(program.paragraphs)
-        if (paraEntries.isNotEmpty()) {
-            emitProcedureRegistration(paraEntries)
+        val entries = disambiguateParagraphs(program.paragraphs)
+        paraEntries = entries
+        if (entries.isNotEmpty()) {
+            emitProcedureRegistration(entries)
             body.line()
         }
-        for ((idx, entry) in paraEntries.withIndex()) {
+        for ((idx, entry) in entries.withIndex()) {
             if (idx > 0) body.line()
-            stmtEmitter.emitParagraph(entry.para, fnName = entry.fnName)
+            stmtEmitter.emitParagraph(
+                entry.para,
+                fnName = entry.fnName,
+                currentSection = entry.sectionName,
+            )
         }
     }
 
@@ -164,16 +175,34 @@ class KotlinEmitter(
         val para: ParagraphIr,
         val fnName: String,
         val isDuplicate: Boolean,
+        val sectionName: String?,
     )
 
     private fun disambiguateParagraphs(paragraphs: List<ParagraphIr>): List<ParagraphEntry> {
         val counts = mutableMapOf<String, Int>()
+        var currentSection: String? = null
         return paragraphs.map { para ->
+            if (para.isSection) currentSection = para.name
             val base = IdentifierMapper.toKotlinIdentifier(para.name)
             val n = counts.merge(base, 1, Int::plus)!!
             val fnName = if (n == 1) base else "${base}_$n"
-            ParagraphEntry(para, fnName, n > 1)
+            ParagraphEntry(para, fnName, n > 1, currentSection)
         }
+    }
+
+    private fun resolveParaFn(ref: ParaRefIr, currentSection: String?): String {
+        if (ref.section != null) {
+            paraEntries.firstOrNull {
+                !it.para.isSection && it.para.name == ref.name && it.sectionName == ref.section
+            }?.let { return it.fnName }
+        }
+        if (currentSection != null) {
+            paraEntries.firstOrNull {
+                it.para.name == ref.name && it.sectionName == currentSection
+            }?.let { return it.fnName }
+        }
+        return paraEntries.firstOrNull { it.para.name == ref.name }?.fnName
+            ?: IdentifierMapper.toKotlinIdentifier(ref.name)
     }
 
     private fun reset() {
@@ -181,6 +210,9 @@ class KotlinEmitter(
         imports.clear()
         hoistedClasses.clear()
         usedClassNames.clear()
+        paraEntries = emptyList()
+        currencySymbol = '$'
+        decimalPointIsComma = false
     }
 
     private fun useImport(fqcn: String) {
@@ -415,6 +447,17 @@ class KotlinEmitter(
         ) {
             useImport("org.kobjects.kobalt26.runtime.data.SignMode")
             parts.add("signMode = SignMode.${signMode.name}")
+        }
+        if (currencySymbol != '$') {
+            val escaped = when (currencySymbol) {
+                '\\' -> "\\\\"
+                '\'' -> "\\'"
+                else -> currencySymbol.toString()
+            }
+            parts.add("currencySymbol = '$escaped'")
+        }
+        if (decimalPointIsComma) {
+            parts.add("decimalPointIsComma = true")
         }
         return parts.joinToString(", ")
     }

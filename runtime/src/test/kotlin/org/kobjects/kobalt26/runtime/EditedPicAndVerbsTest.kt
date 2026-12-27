@@ -663,4 +663,67 @@ class EditedPicAndVerbsTest {
             out.toString(),
         )
     }
+
+    @Test
+    fun level66RenamesAndScalarCompute() {
+        val out = StringBuilder()
+
+        class SubA : CobolGroup() {
+            val A1 by pic("XX", value = "AB")
+            val A2 by pic("999", value = 123)
+        }
+
+        class SubB : CobolGroup() {
+            val B1 by pic("9(4)", value = 4500)
+            val B2 by pic("**,***.99", value = "     0.00")
+            val B3 by pic("XXXX", value = "WXYZ")
+        }
+
+        class RenamesRec : CobolGroup() {
+            val SUB_A by group(::SubA)
+            val SUB_B by group(::SubB)
+            val REN_NUM by renames(SUB_B.B1)
+            val REN_ED by renames(SUB_B.B2)
+            val REN_GRP by renames(SUB_A)
+            val REN_SPAN by renames(SUB_A.A2, thru = SUB_B.B1)
+            val REN_ALL by renames(SUB_A, thru = SUB_B)
+        }
+
+        class RenamesProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val REC by group(::RenamesRec)
+            val RES1 by pic("S9(4)", value = 0)
+            val RES2 by pic("S9(4)", value = 0)
+            val ZERO_DIV by pic("9", value = 0)
+            val DIV_ERR by pic("X", value = "N")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                add(500, to = REC.REN_NUM)
+                move(234.5, to = REC.REN_ED)
+                val spanBefore = REC.REN_SPAN.rawText()
+                move("9991111", to = REC.REN_SPAN)
+                compute(RES1) { REC.REN_NUM }
+                compute(RES2) { -9 }
+                compute(RES1, onSizeError = { move("Y", to = DIV_ERR) }) {
+                    REC.REN_NUM / ZERO_DIV
+                }
+                display(
+                    spanBefore, "|", REC.SUB_A.A2, "|", REC.SUB_B.B1,
+                    "|", REC.SUB_B.B2, "|", REC.REN_GRP.rawText(),
+                    "|", REC.REN_ALL.byteLength, "|", RES1.intValue(),
+                    "|", RES2.intValue(), "|", DIV_ERR,
+                )
+                stopRun()
+            }
+        }
+
+        RenamesProg().run()
+        assertEquals(
+            "1235000|999|1111|***234.50|AB999|22|1111|-9|Y\n",
+            out.toString(),
+        )
+    }
 }

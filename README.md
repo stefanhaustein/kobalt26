@@ -159,7 +159,8 @@ verified against `cobc -std=ibm`.
 - **Data division** (runtime): CobolGroup backed by a contiguous byte array, `pic("...")` covering
   X, A, 9, S9, V, P, COMP-3, COMP, SIGN LEADING/TRAILING (including SEPARATE), numeric-edited and
   alphanumeric-edited masks, CURRENCY SIGN, DECIMAL-POINT IS COMMA, BLANK WHEN ZERO, JUSTIFIED
-  RIGHT, REDEFINES, FILLER groups, elementary and group-level 88 conditions (cond88 supporting
+  RIGHT, REDEFINES, level-66 RENAMES, FILLER groups, elementary and group-level 88 conditions
+  (cond88 supporting
   SET ... TO TRUE, value ranges, and ALL literals), fixed-size 1-based multi-dimensional OCCURS
   with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE SECTION, and CobolEncoding for
   EBCDIC, ASCII, and custom ALPHABET / PROGRAM COLLATING SEQUENCE definitions.
@@ -200,8 +201,8 @@ verified against `cobc -std=ibm`.
 
 - Indexed/relative file I/O (VSAM KSDS/RRDS, REWRITE/DELETE/START)
 - Host subsystems (EXEC SQL, EXEC CICS, EXEC DLI, JCL)
-- Additional verbs and clauses (SORT/MERGE, SEARCH ALL, OCCURS DEPENDING ON, level-66 RENAMES,
-  intrinsic functions, ACCEPT)
+- Additional verbs and clauses (SORT/MERGE, SEARCH ALL, OCCURS DEPENDING ON, intrinsic functions,
+  ACCEPT)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
 
 ### NIST CCVS85 Diagnostic Snapshot
@@ -212,10 +213,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 82 | Remaining 13 use out-of-scope features (`SEARCH ALL`, `OCCURS DEPENDING ON`, `RENAMES`, `ACCEPT`, and `ALTER`) |
-| Compiled with kotlinc | 82 | |
-| Executed to completion | 82 | |
-| Passed with 0 `FAIL*` lines | 80 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 84 | Remaining 11 use out-of-scope features (`SEARCH ALL`, `OCCURS DEPENDING ON`, `ACCEPT`, and `ALTER`) |
+| Compiled with kotlinc | 84 | |
+| Executed to completion | 84 | |
+| Passed with 0 `FAIL*` lines | 82 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

@@ -139,6 +139,8 @@ data class DataItemIr(
     val justifiedRight: Boolean = false,
     val signMode: SignModeIr? = null,
     val redefines: String? = null,
+    val renamesTarget: FieldRefIr? = null,
+    val renamesThru: FieldRefIr? = null,
     val occurs: Int? = null,
     val indexedBy: List<String> = emptyList(),
     val children: List<DataItemIr> = emptyList(),
@@ -149,8 +151,9 @@ data class DataItemIr(
     val kotlinName: String get() = emitName ?: name
     val isFiller: Boolean get() = name == "FILLER" || isAnonymous
     val isCondition: Boolean get() = level == 88
+    val isRenames: Boolean get() = level == 66
     val isIndex: Boolean get() = usage == UsageIr.INDEX && children.isEmpty()
-    val isGroup: Boolean get() = pic == null && !isCondition && !isIndex
+    val isGroup: Boolean get() = pic == null && !isCondition && !isIndex && !isRenames
 }
 
 fun List<DataItemIr>.singleCopybookRootOrNull(): DataItemIr? =

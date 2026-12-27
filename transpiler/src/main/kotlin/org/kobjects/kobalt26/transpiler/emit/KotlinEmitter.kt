@@ -5,6 +5,7 @@ import org.kobjects.kobalt26.transpiler.ir.AlphabetEntryIr
 import org.kobjects.kobalt26.transpiler.ir.CobolProgramIr
 import org.kobjects.kobalt26.transpiler.ir.ConditionEntryIr
 import org.kobjects.kobalt26.transpiler.ir.DataItemIr
+import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FileOrgIr
 import org.kobjects.kobalt26.transpiler.ir.LiteralIr
 import org.kobjects.kobalt26.transpiler.ir.ParaRefIr
@@ -298,6 +299,18 @@ class KotlinEmitter(
             return
         }
 
+        if (item.isRenames) {
+            val fromExpr = renderRenamesOperand(requireNotNull(item.renamesTarget), ancestors)
+            val thruRef = item.renamesThru
+            if (thruRef != null) {
+                val thruExpr = renderRenamesOperand(thruRef, ancestors)
+                out.line("val $propName by renames($fromExpr, thru = $thruExpr)")
+            } else {
+                out.line("val $propName by renames($fromExpr)")
+            }
+            return
+        }
+
         val targetArg = if (item.isGroup) {
             "::${emitGroupClass(out, item, path, mutableConditions, depth)}"
         } else {
@@ -319,6 +332,17 @@ class KotlinEmitter(
                 )
             }
         }
+    }
+
+    private fun renderRenamesOperand(ref: FieldRefIr, ancestors: List<String>): String {
+        require(
+            ref.resolvedPath.size > ancestors.size
+                && ref.resolvedPath.subList(0, ancestors.size) == ancestors
+        ) {
+            "RENAMES operand '${ref.name}' (${ref.resolvedPath}) is outside record $ancestors"
+        }
+        return ref.resolvedPath.drop(ancestors.size)
+            .joinToString(".") { IdentifierMapper.toKotlinIdentifier(it) }
     }
 
     private fun emitGroupClass(

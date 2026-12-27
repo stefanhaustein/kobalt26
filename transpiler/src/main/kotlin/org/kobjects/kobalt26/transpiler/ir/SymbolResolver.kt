@@ -45,23 +45,72 @@ class SymbolResolver(private val program: CobolProgramIr) {
         collectTopLevelReserved(program.dataItems, topUsed)
         collectTopLevelReserved(program.linkageItems, topUsed)
 
-        disambiguatedFileDescs = program.fileDescs.map { fd ->
+        val rawFileDescs = program.fileDescs.map { fd ->
             fd.copy(recordItems = disambiguateScope(fd.recordItems, topUsed))
         }
-        disambiguatedDataItems = disambiguateScope(program.dataItems, topUsed)
-        disambiguatedLinkageItems = disambiguateScope(program.linkageItems, topUsed)
+        val rawDataItems = disambiguateScope(program.dataItems, topUsed)
+        val rawLinkageItems = disambiguateScope(program.linkageItems, topUsed)
 
-        for (fd in disambiguatedFileDescs) {
+        for (fd in rawFileDescs) {
             for (rec in fd.recordItems) {
                 indexItem(rec, emptyList())
             }
         }
-        for (item in disambiguatedDataItems) {
+        for (item in rawDataItems) {
             indexItem(item, emptyList())
         }
-        for (item in disambiguatedLinkageItems) {
+        for (item in rawLinkageItems) {
             indexItem(item, emptyList())
         }
+
+        disambiguatedFileDescs = rawFileDescs.map { fd ->
+            fd.copy(recordItems = fd.recordItems.map(::resolveRenamesInRecord))
+        }
+        disambiguatedDataItems = rawDataItems.map(::resolveRenamesInRecord)
+        disambiguatedLinkageItems = rawLinkageItems.map(::resolveRenamesInRecord)
+    }
+
+    private fun resolveRenamesInRecord(record: DataItemIr): DataItemIr {
+        if (record.children.none { it.isRenames }) return record
+        val updatedChildren = record.children.map { child ->
+            if (!child.isRenames) {
+                child
+            } else {
+                val target = resolveRenamesOperand(
+                    requireNotNull(child.renamesTarget) {
+                        "Level-66 '${child.name}' is missing RENAMES target"
+                    },
+                    record.name,
+                )
+                val thru = child.renamesThru?.let { resolveRenamesOperand(it, record.name) }
+                val updated = child.copy(renamesTarget = target, renamesThru = thru)
+                itemsByPath[listOf(record.name, updated.name)] = updated
+                updated
+            }
+        }
+        val updatedRecord = record.copy(children = updatedChildren)
+        itemsByPath[listOf(record.name)] = updatedRecord
+        return updatedRecord
+    }
+
+    private fun resolveRenamesOperand(ref: FieldRefIr, recordName: String): FieldRefIr {
+        val candidates = entriesByName[ref.name]
+            ?: throw IllegalArgumentException("Unresolved COBOL data item '${ref.name}'")
+        val inRecord = candidates.filter { entry ->
+            entry.qualifierPath.firstOrNull() == recordName
+                && entry.qualifierPath.size > 1
+                && (ref.qualifiers.isEmpty()
+                    || matchesQualifiers(entry.qualifierPath, ref.qualifiers))
+        }
+        require(inRecord.size == 1) {
+            if (inRecord.isEmpty()) {
+                "Unresolved RENAMES target '${ref.name}' in record '$recordName'"
+            } else {
+                "Ambiguous RENAMES target '${ref.name}' in record '$recordName': " +
+                    "${inRecord.map { it.qualifierPath }}"
+            }
+        }
+        return ref.copy(resolvedPath = inRecord.single().emitPath)
     }
 
     private fun disambiguateScope(
@@ -202,10 +251,19 @@ class SymbolResolver(private val program: CobolProgramIr) {
             ).category
         }
 
+    private fun effectiveItem(item: DataItemIr): DataItemIr =
+        if (item.isRenames && item.renamesThru == null) {
+            item.renamesTarget?.let { itemsByPath[it.resolvedPath] } ?: item
+        } else {
+            item
+        }
+
     private fun isNonNumericRef(expr: ExprIr): Boolean {
         val ref = (expr as? ExprIr.Ref)?.ref ?: return false
         if (ref.refMod != null) return true
-        val item = itemsByPath[ref.resolvedPath] ?: return false
+        val raw = itemsByPath[ref.resolvedPath] ?: return false
+        if (raw.isRenames && raw.renamesThru != null) return true
+        val item = effectiveItem(raw)
         return item.isGroup || categoryOf(item) != PicCategory.NUMERIC
     }
 
@@ -247,13 +305,18 @@ class SymbolResolver(private val program: CobolProgramIr) {
             } == true
             val rawTargets = if (preserveRaw) {
                 resolvedTargets.mapIndexedNotNull { idx, tgt ->
-                    val item = itemsByPath[tgt.resolvedPath]
-                    val cat = item?.let(::categoryOf)
-                    val isAlphaOrGroup = item != null && (
-                        item.isGroup
-                            || cat == PicCategory.ALPHANUMERIC
-                            || cat == PicCategory.ALPHANUMERIC_EDITED
-                    )
+                    val raw = itemsByPath[tgt.resolvedPath]
+                    val isAlphaOrGroup = when {
+                        raw == null -> false
+                        raw.isRenames && raw.renamesThru != null -> true
+                        else -> {
+                            val item = effectiveItem(raw)
+                            val cat = categoryOf(item)
+                            item.isGroup
+                                || cat == PicCategory.ALPHANUMERIC
+                                || cat == PicCategory.ALPHANUMERIC_EDITED
+                        }
+                    }
                     if (isAlphaOrGroup) idx else null
                 }.toSet()
             } else {
@@ -487,7 +550,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
         val pairs = mutableListOf<CorrPairIr>()
 
         fun isEligible(item: DataItemIr): Boolean =
-            !item.isFiller && !item.isCondition && !item.isIndex
+            !item.isFiller && !item.isCondition && !item.isIndex && !item.isRenames
                 && item.redefines == null && item.occurs == null
 
         fun isNumericElementary(item: DataItemIr): Boolean =
@@ -539,11 +602,10 @@ class SymbolResolver(private val program: CobolProgramIr) {
     }
 
     companion object {
-        internal fun disambiguateItems(items: List<DataItemIr>): List<DataItemIr> {
-            val topUsed = mutableSetOf<String>()
-            collectTopLevelReserved(items, topUsed)
-            return disambiguateScope(items, topUsed)
-        }
+        internal fun disambiguateItems(items: List<DataItemIr>): List<DataItemIr> =
+            SymbolResolver(
+                CobolProgramIr(programId = "", dataItems = items, paragraphs = emptyList())
+            ).resolve().dataItems
 
         private fun collectTopLevelReserved(items: List<DataItemIr>, used: MutableSet<String>) {
             fun walkIndices(item: DataItemIr) {

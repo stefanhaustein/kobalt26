@@ -2,6 +2,7 @@ package org.kobjects.kobalt26.transpiler.frontend
 
 import org.kobjects.kobalt26.transpiler.ir.ConditionEntryIr
 import org.kobjects.kobalt26.transpiler.ir.DataItemIr
+import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FileDescIr
 import org.kobjects.kobalt26.transpiler.ir.LiteralIr
 import org.kobjects.kobalt26.transpiler.ir.SignModeIr
@@ -174,6 +175,8 @@ internal class DataDivisionParser(
         var justifiedRight = false
         var signMode: SignModeIr? = null
         var redefines: String? = null
+        var renamesTarget: FieldRefIr? = null
+        var renamesThru: FieldRefIr? = null
         var occurs: Int? = null
         val indexedBy = mutableListOf<String>()
 
@@ -217,6 +220,12 @@ internal class DataDivisionParser(
                 scanner.tryConsume("REDEFINES") -> {
                     redefines = scanner.consume(CobolTokenType.WORD).text
                 }
+                scanner.tryConsume("RENAMES") -> {
+                    renamesTarget = parseQualifiedDataName()
+                    if (scanner.tryConsumeAny("THRU", "THROUGH")) {
+                        renamesThru = parseQualifiedDataName()
+                    }
+                }
                 scanner.tryConsume("OCCURS") -> {
                     val countText = scanner.consume(CobolTokenType.WORD).text
                     occurs = countText.toIntOrNull()
@@ -253,9 +262,20 @@ internal class DataDivisionParser(
             justifiedRight = justifiedRight,
             signMode = signMode,
             redefines = redefines,
+            renamesTarget = renamesTarget,
+            renamesThru = renamesThru,
             occurs = occurs,
             indexedBy = indexedBy,
         )
+    }
+
+    private fun parseQualifiedDataName(): FieldRefIr {
+        val name = scanner.consume(CobolTokenType.WORD).text
+        val qualifiers = mutableListOf<String>()
+        while (scanner.tryConsumeAny("OF", "IN")) {
+            qualifiers.add(scanner.consume(CobolTokenType.WORD).text)
+        }
+        return FieldRefIr(name = name, qualifiers = qualifiers)
     }
 
     private fun parseUsageWord(): UsageIr {
@@ -329,13 +349,17 @@ internal class DataDivisionParser(
                 inheritedSignMode: SignModeIr? = null,
             ): DataItemIr {
                 val effectiveUsage =
-                    if (!item.explicitUsage && inheritedUsage != null && !item.isCondition) {
+                    if (!item.explicitUsage && inheritedUsage != null
+                        && !item.isCondition && !item.isRenames
+                    ) {
                         inheritedUsage
                     } else {
                         item.usage
                     }
                 val effectiveSignMode =
-                    if (item.signMode == null && inheritedSignMode != null && !item.isCondition) {
+                    if (item.signMode == null && inheritedSignMode != null
+                        && !item.isCondition && !item.isRenames
+                    ) {
                         inheritedSignMode
                     } else {
                         item.signMode
@@ -377,6 +401,14 @@ internal class DataDivisionParser(
                 parent.children.add(node)
                 continue
             }
+            if (item.level == 66) {
+                val root = roots.lastOrNull() ?: throw IllegalArgumentException(
+                    "Level-66 '${item.name}' has no preceding 01-level record"
+                )
+                root.children.add(node)
+                lastNon88 = node
+                continue
+            }
             if (item.level == 1 || item.level == 77) {
                 stack.clear()
                 roots.add(node)
@@ -412,7 +444,7 @@ internal class DataDivisionParser(
         )
 
         private val DATA_CLAUSE_KEYWORDS = USAGE_WORDS.keys + setOf(
-            "PIC", "PICTURE", "USAGE", "REDEFINES", "OCCURS", "INDEXED",
+            "PIC", "PICTURE", "USAGE", "REDEFINES", "RENAMES", "OCCURS", "INDEXED",
             "SYNC", "SYNCHRONIZED", "JUST", "JUSTIFIED", "SIGN", "LEADING", "TRAILING",
             "VALUE", "VALUES", "BLANK",
         )

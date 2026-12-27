@@ -320,9 +320,69 @@ internal fun <T : CobolItem> buildCobolTable(times: Int, factory: () -> T): Cobo
     return CobolTable(List(times) { factory() })
 }
 
+class CobolRenamesGroup(
+    private val owner: CobolGroup,
+    private val from: CobolItem,
+    private val thru: CobolItem,
+) : CobolItem() {
+    private var resolvedByteLength: Int = -1
+
+    override val byteLength: Int
+        get() {
+            if (resolvedByteLength < 0) owner.ensureBound()
+            return resolvedByteLength
+        }
+
+    override fun bind(encoding: CobolEncoding) {
+        owner.bind(encoding)
+    }
+
+    internal fun bindFromTargets(buffer: ByteArray, encoding: CobolEncoding) {
+        val start = from.absoluteOffset
+        val end = thru.absoluteOffset + thru.byteLength
+        require(thru.absoluteOffset >= start && end > start) {
+            "RENAMES '$cobolName' THRU range is invalid: " +
+                "start=$start, thruStart=${thru.absoluteOffset}, end=$end"
+        }
+        this.buffer = buffer
+        this.absoluteOffset = start
+        this.encoding = encoding
+        this.resolvedByteLength = end - start
+        this.bound = true
+    }
+
+    override fun applyInitialValues() {}
+
+    override fun initializeDefault() {
+        assignFigurative(FigurativeConstant.SPACES)
+    }
+
+    override fun initializeReplacing(
+        replacements: Map<InitializeCategory, Any>,
+        assign: (CobolField, Any) -> Unit,
+    ) {
+        val replacement = replacements[InitializeCategory.ALPHANUMERIC] ?: return
+        when (replacement) {
+            is FigurativeConstant -> assignFigurative(replacement)
+            is AllLiteral -> assignAll(replacement)
+            is String -> assignString(replacement)
+            is Number -> assignString(replacement.toCobolDecimal().toPlainString())
+            is CobolItem -> {
+                replacement.ensureBound()
+                writeRawBytes(
+                    replacement.buffer,
+                    replacement.absoluteOffset,
+                    replacement.byteLength,
+                )
+            }
+        }
+    }
+}
+
 open class CobolGroup : CobolItem() {
     internal var initialValue: Any? = null
     private val children = mutableListOf<ChildEntry>()
+    private val renamesViews = mutableListOf<CobolRenamesGroup>()
     private var cursor: Int = 0
     private var maxEnd: Int = 0
 
@@ -463,6 +523,18 @@ open class CobolGroup : CobolItem() {
         return redefinesOccurs(target, times) { CobolField(spec, value) }
     }
 
+    protected fun <T : CobolItem> renames(target: T): ReadOnlyProperty<Any?, T> =
+        ReadOnlyProperty { _, _ -> target }
+
+    protected fun renames(
+        from: CobolItem,
+        thru: CobolItem,
+    ): ItemDelegateProvider<CobolRenamesGroup> {
+        val view = CobolRenamesGroup(this, from, thru)
+        renamesViews.add(view)
+        return ItemDelegateProvider(view)
+    }
+
     protected fun cond88(
         target: CobolItem,
         vararg values: Any,
@@ -512,6 +584,9 @@ open class CobolGroup : CobolItem() {
     override fun bindChildren(buffer: ByteArray, baseOffset: Int, encoding: CobolEncoding) {
         for (entry in children) {
             entry.item.bindTo(buffer, baseOffset, encoding)
+        }
+        for (view in renamesViews) {
+            view.bindFromTargets(buffer, encoding)
         }
     }
 

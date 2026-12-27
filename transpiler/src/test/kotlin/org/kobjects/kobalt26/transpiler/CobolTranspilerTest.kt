@@ -606,4 +606,52 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("display(X)"), kt)
         assertTrue(kt.contains("perform(::STEP_2)"), kt)
     }
+
+    @Test
+    fun level66RenamesScopingQualificationAndCorresponding() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. REN-TEST.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  SRC-REC.
+            |           05  SPAN-A PIC X(5) VALUE "WRONG".
+            |           05  KEEP   PIC XX   VALUE "OK".
+            |       01  REC-1.
+            |           05  GRP-A.
+            |               10  F1   PIC 9(4).
+            |               10  F2   PIC 9(4).
+            |           05  KEEP     PIC XX.
+            |       66  SPAN-A RENAMES F1 THRU F2.
+            |       66  ALIAS-F1 RENAMES F1 OF REC-1.
+            |       01  REC-2.
+            |           05  G1       PIC XX.
+            |           05  G2       PIC XXX.
+            |       66  SPAN-A RENAMES G1 THROUGH G2.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           MOVE CORRESPONDING SRC-REC TO REC-1.
+            |           MOVE 123456 TO SPAN-A OF REC-1.
+            |           MOVE 1234 TO ALIAS-F1.
+            |           IF ALIAS-F1 = 1234
+            |               ADD 1 TO ALIAS-F1
+            |           END-IF.
+            |           IF SPAN-A OF REC-1 = 123456
+            |               MOVE "HELLO" TO SPAN-A IN REC-2
+            |           END-IF.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("val SPAN_A by renames(GRP_A.F1, thru = GRP_A.F2)"), kt)
+        assertTrue(kt.contains("val ALIAS_F1 by renames(GRP_A.F1)"), kt)
+        assertTrue(kt.contains("val SPAN_A by renames(G1, thru = G2)"), kt)
+        assertTrue(kt.contains("move(SRC_REC.KEEP, to = REC_1.KEEP)"), kt)
+        assertTrue(!kt.contains("move(SRC_REC.SPAN_A"), kt)
+        assertTrue(kt.contains("move(\"123456\", to = REC_1.SPAN_A)"), kt)
+        assertTrue(kt.contains("move(1234, to = REC_1.ALIAS_F1)"), kt)
+        assertTrue(kt.contains("if (REC_1.ALIAS_F1.isEqualTo(1234))"), kt)
+        assertTrue(kt.contains("if (REC_1.SPAN_A.isEqualTo(\"123456\"))"), kt)
+        assertTrue(kt.contains("move(\"HELLO\", to = REC_2.SPAN_A)"), kt)
+    }
 }

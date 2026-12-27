@@ -1105,16 +1105,35 @@ abstract class CobolProgram(
         rounded: Boolean = false,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-        expression: () -> BigDecimal,
-    ) = CobolArithmetic.assignSingle(target, expression(), rounded, onSizeError, notOnSizeError)
+        expression: () -> Any,
+    ) {
+        val value = try {
+            CobolArithmetic.asDecimal(expression())
+        } catch (e: ArithmeticException) {
+            if (onSizeError != null || notOnSizeError != null) {
+                onSizeError?.invoke()
+                return
+            }
+            throw e
+        }
+        CobolArithmetic.assignSingle(target, value, rounded, onSizeError, notOnSizeError)
+    }
 
     protected fun compute(
         targets: List<ArithTarget>,
         onSizeError: (() -> Unit)? = null,
         notOnSizeError: (() -> Unit)? = null,
-        expression: () -> BigDecimal,
+        expression: () -> Any,
     ) {
-        val value = expression()
+        val value = try {
+            CobolArithmetic.asDecimal(expression())
+        } catch (e: ArithmeticException) {
+            if (onSizeError != null || notOnSizeError != null) {
+                onSizeError?.invoke()
+                return
+            }
+            throw e
+        }
         CobolArithmetic.assignMany(targets, { value }, onSizeError, notOnSizeError)
     }
 

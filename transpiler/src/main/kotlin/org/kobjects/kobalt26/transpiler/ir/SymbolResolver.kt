@@ -11,6 +11,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
 
     private val entriesByName = mutableMapOf<String, MutableList<SymbolEntry>>()
     private val itemsByPath = mutableMapOf<List<String>, DataItemIr>()
+    private val conditionsByEmitPath = mutableMapOf<List<String>, Pair<List<String>, DataItemIr>>()
     private val occursPaths = mutableSetOf<List<String>>()
     private val tableIndices = mutableMapOf<List<String>, List<String>>()
     private val allIndices = mutableListOf<String>()
@@ -148,6 +149,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
                     emitPath = emitPath,
                 )
                 entriesByName.getOrPut(child.name) { mutableListOf() }.add(entry)
+                conditionsByEmitPath[emitPath] = path to child
                 if (item.occurs != null) {
                     occursPaths.add(emitPath)
                 }
@@ -432,21 +434,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
             },
         )
         is StatementIr.Search -> {
-            val baseTable = resolveRef(stmt.table)
-            val outerOccursDepths = (0 until baseTable.resolvedPath.lastIndex).filter { d ->
-                baseTable.resolvedPath.subList(0, d + 1) in occursPaths
-            }
-            val resolvedTable = if (baseTable.subscripts.isEmpty()
-                && outerOccursDepths.isNotEmpty()
-            ) {
-                baseTable.copy(
-                    subscripts = List(outerOccursDepths.size) { LiteralIr.NumberLit("1") },
-                    occursDepths = outerOccursDepths,
-                )
-            } else {
-                baseTable
-            }
-            val ownIndices = tableIndices[resolvedTable.resolvedPath].orEmpty()
+            val (resolvedTable, ownIndices) = resolveSearchTable(stmt.table)
             val defaultIdxName = ownIndices.firstOrNull()
                 ?: throw IllegalArgumentException(
                     "SEARCH table '${stmt.table.name}' has no INDEXED BY index"
@@ -469,6 +457,27 @@ class SymbolResolver(private val program: CobolProgramIr) {
                 whenBranches = stmt.whenBranches.map { b ->
                     b.copy(match = resolveExpr(b.match), body = b.body.map(::resolveStatement))
                 },
+            )
+        }
+        is StatementIr.SearchAll -> {
+            val (resolvedTable, ownIndices) = resolveSearchTable(stmt.table)
+            val defaultIdxName = ownIndices.firstOrNull()
+                ?: throw IllegalArgumentException(
+                    "SEARCH ALL table '${stmt.table.name}' has no INDEXED BY index"
+                )
+            val resolvedIndex = FieldRefIr(
+                name = defaultIdxName,
+                resolvedPath = listOf(defaultIdxName),
+            )
+            val resolvedCond = resolveExpr(stmt.condition)
+            val keyChecks = resolveSearchAllKeyChecks(resolvedTable.resolvedPath, resolvedCond)
+            stmt.copy(
+                table = resolvedTable,
+                index = resolvedIndex,
+                atEnd = stmt.atEnd.map(::resolveStatement),
+                condition = resolvedCond,
+                keyChecks = keyChecks,
+                body = stmt.body.map(::resolveStatement),
             )
         }
         is StatementIr.If -> stmt.copy(
@@ -536,6 +545,128 @@ class SymbolResolver(private val program: CobolProgramIr) {
         StatementIr.StopRun,
         -> stmt
         is StatementIr.Display -> stmt.copy(items = stmt.items.map(::resolveExpr))
+    }
+
+    private fun resolveSearchTable(tableRef: FieldRefIr): Pair<FieldRefIr, List<String>> {
+        val baseTable = resolveRef(tableRef)
+        val outerOccursDepths = (0 until baseTable.resolvedPath.lastIndex).filter { d ->
+            baseTable.resolvedPath.subList(0, d + 1) in occursPaths
+        }
+        val resolvedTable = if (baseTable.subscripts.isEmpty() && outerOccursDepths.isNotEmpty()) {
+            val outerSubs = outerOccursDepths.map { d ->
+                val outerPath = baseTable.resolvedPath.subList(0, d + 1)
+                val outerIdx = tableIndices[outerPath]?.firstOrNull()
+                if (outerIdx != null) {
+                    ExprIr.Ref(FieldRefIr(name = outerIdx, resolvedPath = listOf(outerIdx)))
+                } else {
+                    LiteralIr.NumberLit("1")
+                }
+            }
+            baseTable.copy(subscripts = outerSubs, occursDepths = outerOccursDepths)
+        } else {
+            baseTable
+        }
+        val ownIndices = tableIndices[resolvedTable.resolvedPath].orEmpty()
+        return resolvedTable to ownIndices
+    }
+
+    private fun resolveSearchAllKeyChecks(
+        tablePath: List<String>,
+        condition: ExprIr,
+    ): List<SearchAllKeyCheckIr> {
+        val tableItem = itemsByPath[tablePath]
+            ?: throw IllegalArgumentException("Unresolved SEARCH ALL table '$tablePath'")
+        require(tableItem.occursKeys.isNotEmpty()) {
+            "SEARCH ALL table '${tableItem.name}' has no ASCENDING/DESCENDING KEY"
+        }
+        val keyMetaByPath = mutableMapOf<List<String>, Pair<Int, Boolean>>()
+        tableItem.occursKeys.forEachIndexed { orderIdx, key ->
+            val matches = entriesByName[key.name].orEmpty().filter { entry ->
+                entry.emitPath == tablePath || (
+                    entry.emitPath.size > tablePath.size
+                        && entry.emitPath.subList(0, tablePath.size) == tablePath
+                )
+            }
+            require(matches.size == 1) {
+                "Unable to resolve OCCURS key '${key.name}' on table '${tableItem.name}'"
+            }
+            keyMetaByPath[matches.single().emitPath] = orderIdx to key.ascending
+        }
+
+        fun flattenAnd(expr: ExprIr): List<ExprIr> = when {
+            expr is ExprIr.Binary && expr.op == BinaryOpIr.AND ->
+                flattenAnd(expr.left) + flattenAnd(expr.right)
+            else -> listOf(expr)
+        }
+
+        val orderedChecks = flattenAnd(condition).map { term ->
+            when {
+                term is ExprIr.Binary && term.op == BinaryOpIr.EQ -> {
+                    val leftRef = (term.left as? ExprIr.Ref)?.ref
+                    val rightRef = (term.right as? ExprIr.Ref)?.ref
+                    val leftMeta = leftRef?.let { keyMetaByPath[it.resolvedPath] }
+                    val rightMeta = rightRef?.let { keyMetaByPath[it.resolvedPath] }
+                    when {
+                        leftMeta != null -> leftMeta.first to SearchAllKeyCheckIr(
+                            key = leftRef,
+                            value = term.right,
+                            ascending = leftMeta.second,
+                        )
+                        rightMeta != null -> rightMeta.first to SearchAllKeyCheckIr(
+                            key = rightRef,
+                            value = term.left,
+                            ascending = rightMeta.second,
+                        )
+                        else -> throw IllegalArgumentException(
+                            "SEARCH ALL WHEN comparison must reference a declared KEY " +
+                                "of '${tableItem.name}'"
+                        )
+                    }
+                }
+                term is ExprIr.Ref -> {
+                    val (parentPath, condItem) = conditionsByEmitPath[term.ref.resolvedPath]
+                        ?: throw IllegalArgumentException(
+                            "SEARCH ALL WHEN term '${term.ref.name}' is not a key condition"
+                        )
+                    val meta = keyMetaByPath[parentPath]
+                        ?: throw IllegalArgumentException(
+                            "Condition '${term.ref.name}' is not on a KEY of '${tableItem.name}'"
+                        )
+                    val entries = (condItem.value as? ValueSpecIr.ConditionValues)?.entries
+                    val single = entries?.singleOrNull() as? ConditionEntryIr.Single
+                        ?: throw IllegalArgumentException(
+                            "SEARCH ALL condition '${term.ref.name}' must have a single VALUE"
+                        )
+                    val occursDepths = if (term.ref.subscripts.isNotEmpty()) {
+                        parentPath.indices.filter { d ->
+                            parentPath.subList(0, d + 1) in occursPaths
+                        }.ifEmpty { listOf(parentPath.lastIndex) }
+                    } else {
+                        emptyList()
+                    }
+                    val keyRef = FieldRefIr(
+                        name = parentPath.last(),
+                        subscripts = term.ref.subscripts,
+                        resolvedPath = parentPath,
+                        occursDepths = occursDepths,
+                    )
+                    val valueExpr = if (isNonNumericRef(ExprIr.Ref(keyRef))) {
+                        integerLitAsString(single.value)
+                    } else {
+                        single.value
+                    }
+                    meta.first to SearchAllKeyCheckIr(
+                        key = keyRef,
+                        value = valueExpr,
+                        ascending = meta.second,
+                    )
+                }
+                else -> throw IllegalArgumentException(
+                    "Unsupported SEARCH ALL WHEN predicate on '${tableItem.name}': $term"
+                )
+            }
+        }
+        return orderedChecks.sortedBy { it.first }.map { it.second }
     }
 
     private fun findCorrespondingPairs(

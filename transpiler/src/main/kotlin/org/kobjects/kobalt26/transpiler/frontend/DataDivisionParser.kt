@@ -5,6 +5,7 @@ import org.kobjects.kobalt26.transpiler.ir.DataItemIr
 import org.kobjects.kobalt26.transpiler.ir.FieldRefIr
 import org.kobjects.kobalt26.transpiler.ir.FileDescIr
 import org.kobjects.kobalt26.transpiler.ir.LiteralIr
+import org.kobjects.kobalt26.transpiler.ir.OccursKeyIr
 import org.kobjects.kobalt26.transpiler.ir.SignModeIr
 import org.kobjects.kobalt26.transpiler.ir.UsageIr
 import org.kobjects.kobalt26.transpiler.ir.ValueSpecIr
@@ -178,6 +179,7 @@ internal class DataDivisionParser(
         var renamesTarget: FieldRefIr? = null
         var renamesThru: FieldRefIr? = null
         var occurs: Int? = null
+        val occursKeys = mutableListOf<OccursKeyIr>()
         val indexedBy = mutableListOf<String>()
 
         while (!scanner.eof && !scanner.isSymbol(".")) {
@@ -232,6 +234,18 @@ internal class DataDivisionParser(
                         ?: throw scanner.exception("Expected OCCURS integer, got '$countText'")
                     scanner.tryConsume("TIMES")
                 }
+                scanner.isWordIn("ASCENDING", "DESCENDING") -> {
+                    val ascending = scanner.consume().text == "ASCENDING"
+                    scanner.tryConsume("KEY")
+                    scanner.tryConsume("IS")
+                    while (!scanner.eof && !scanner.isSymbol(".")
+                        && !scanner.isWordIn(DATA_CLAUSE_KEYWORDS)
+                    ) {
+                        occursKeys.add(
+                            OccursKeyIr(scanner.consume(CobolTokenType.WORD).text, ascending)
+                        )
+                    }
+                }
                 scanner.tryConsume("INDEXED") -> {
                     scanner.tryConsume("BY")
                     while (!scanner.eof && !scanner.isSymbol(".")
@@ -265,6 +279,7 @@ internal class DataDivisionParser(
             renamesTarget = renamesTarget,
             renamesThru = renamesThru,
             occurs = occurs,
+            occursKeys = occursKeys,
             indexedBy = indexedBy,
         )
     }
@@ -444,7 +459,8 @@ internal class DataDivisionParser(
         )
 
         private val DATA_CLAUSE_KEYWORDS = USAGE_WORDS.keys + setOf(
-            "PIC", "PICTURE", "USAGE", "REDEFINES", "RENAMES", "OCCURS", "INDEXED",
+            "PIC", "PICTURE", "USAGE", "REDEFINES", "RENAMES", "OCCURS",
+            "ASCENDING", "DESCENDING", "INDEXED",
             "SYNC", "SYNCHRONIZED", "JUST", "JUSTIFIED", "SIGN", "LEADING", "TRAILING",
             "VALUE", "VALUES", "BLANK",
         )

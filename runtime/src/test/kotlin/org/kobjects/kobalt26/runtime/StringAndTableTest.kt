@@ -212,4 +212,67 @@ class StringAndTableTest {
         SearchProg().run()
         assertEquals("FOUND=03:3\nEQ=true:true\n", out.toString())
     }
+
+    @Test
+    fun searchAllCompositeAscendingAndDescendingKeys() {
+        val out = StringBuilder()
+
+        class Entry : CobolGroup() {
+            val K1 by pic("99")
+            val K2 by pic("XX")
+            val PAYLOAD by pic("X(4)")
+        }
+
+        class BinarySearchProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val TBL by occurs(6, ::Entry)
+            val IDX by cobolIndex()
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                // Sorted by K1 ascending, K2 descending
+                val rows = listOf(
+                    Triple(10, "ZZ", "R001"),
+                    Triple(10, "AA", "R002"),
+                    Triple(20, "YY", "R003"),
+                    Triple(20, "MM", "R004"),
+                    Triple(20, "BB", "R005"),
+                    Triple(30, "CC", "R006"),
+                )
+                rows.forEachIndexed { i, (k1, k2, payload) ->
+                    move(k1, to = TBL[i + 1].K1)
+                    move(k2, to = TBL[i + 1].K2)
+                    move(payload, to = TBL[i + 1].PAYLOAD)
+                }
+                searchAll(
+                    table = TBL,
+                    index = IDX,
+                    atEnd = { display("MISS1") },
+                    compare = {
+                        var cmp = TBL[IDX].K1.compareTo(20)
+                        if (cmp == 0) cmp = -(TBL[IDX].K2.compareTo("MM"))
+                        cmp
+                    },
+                    onFound = { display("HIT1=", IDX.value, ":", TBL[IDX].PAYLOAD) },
+                )
+                searchAll(
+                    table = TBL,
+                    index = IDX,
+                    atEnd = { display("MISS2") },
+                    compare = {
+                        var cmp = TBL[IDX].K1.compareTo(20)
+                        if (cmp == 0) cmp = -(TBL[IDX].K2.compareTo("XX"))
+                        cmp
+                    },
+                    onFound = { display("HIT2=", IDX.value) },
+                )
+                stopRun()
+            }
+        }
+
+        BinarySearchProg().run()
+        assertEquals("HIT1=4:R004\nMISS2\n", out.toString())
+    }
 }

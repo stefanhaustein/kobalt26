@@ -209,16 +209,29 @@ internal class StringAndTableParser(
         return next.type == CobolTokenType.WORD && next.text == "FOR"
     }
 
-    fun parseSearch(): StatementIr.Search {
+    fun parseSearch(): StatementIr {
         scanner.consume("SEARCH")
+        val isAll = scanner.tryConsume("ALL")
         val table = expr.parseFieldRef()
-        val varying = if (scanner.tryConsume("VARYING")) expr.parseFieldRef() else null
+        val varying = if (!isAll && scanner.tryConsume("VARYING")) expr.parseFieldRef() else null
         var atEnd = emptyList<StatementIr>()
         if (scanner.isWord("AT") || scanner.isWord("END")) {
             scanner.tryConsume("AT")
             if (scanner.tryConsume("END")) {
                 atEnd = proc.parseStatementsUntil("WHEN", "END-SEARCH")
             }
+        }
+        if (isAll) {
+            scanner.consume("WHEN")
+            val cond = expr.parseExpr()
+            val body = proc.parseStatementsUntil("END-SEARCH")
+            scanner.tryConsume("END-SEARCH")
+            return StatementIr.SearchAll(
+                table = table,
+                atEnd = atEnd,
+                condition = cond,
+                body = body,
+            )
         }
         val branches = mutableListOf<WhenBranchIr>()
         while (scanner.tryConsume("WHEN")) {

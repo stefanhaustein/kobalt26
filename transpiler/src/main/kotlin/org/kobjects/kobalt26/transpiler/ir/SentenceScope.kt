@@ -16,7 +16,8 @@ internal object SentenceScope {
 
     private fun isTailNextSentenceOnly(stmt: StatementIr): Boolean = when (stmt) {
         is StatementIr.NextSentence -> true
-        is StatementIr.If, is StatementIr.Search -> stmt.childStatementLists().all { branch ->
+        is StatementIr.If, is StatementIr.Search, is StatementIr.SearchAll ->
+            stmt.childStatementLists().all { branch ->
             branch.dropLast(1).none(::containsNextSentence) &&
                 (branch.isEmpty() || isTailNextSentenceOnly(branch.last()))
         }

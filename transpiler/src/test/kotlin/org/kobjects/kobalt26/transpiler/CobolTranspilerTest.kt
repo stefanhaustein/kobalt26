@@ -264,7 +264,7 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("paragraph(::DUP_PARA)"), kt)
         assertTrue(kt.contains("paragraph(::DUP_PARA_2, name = \"DUP-PARA\")"), kt)
         assertTrue(kt.contains("fun DUP_PARA_2()"), kt)
-        assertTrue(kt.contains("table = TBL_ROOT.OUTER[1].INNER,"), kt)
+        assertTrue(kt.contains("table = TBL_ROOT.OUTER[IX_1].INNER,"), kt)
         assertTrue(kt.contains("index = IX_2,"), kt)
         assertTrue(kt.contains("varying = WS_POS,"), kt)
     }
@@ -653,5 +653,52 @@ class CobolTranspilerTest {
         assertTrue(kt.contains("if (REC_1.ALIAS_F1.isEqualTo(1234))"), kt)
         assertTrue(kt.contains("if (REC_1.SPAN_A.isEqualTo(\"123456\"))"), kt)
         assertTrue(kt.contains("move(\"HELLO\", to = REC_2.SPAN_A)"), kt)
+    }
+
+    @Test
+    fun searchAllCompositeKeysConditionAndNestedTable() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. SRCH-ALL.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       01  GRID.
+            |           05  OUTER-ROW OCCURS 4 TIMES
+            |               ASCENDING KEY IS K-OUT
+            |               INDEXED BY I-OUT.
+            |               10  K-OUT PIC X(2).
+            |                   88  IS-BB VALUE "BB".
+            |               10  INNER-ROW OCCURS 5
+            |                   ASCENDING K1 K2
+            |                   DESCENDING KEY IS K3
+            |                   INDEXED I-IN.
+            |                   15  K1 PIC 99.
+            |                   15  K2 PIC X.
+            |                   15  K3 PIC 99.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           SEARCH ALL OUTER-ROW END
+            |               DISPLAY "MISS-OUT"
+            |               WHEN IS-BB (I-OUT)
+            |                   DISPLAY "HIT-OUT".
+            |           SEARCH ALL INNER-ROW
+            |               AT END DISPLAY "MISS-IN"
+            |               WHEN K3 (I-OUT, I-IN) = 5
+            |                AND "A" = K2 (I-OUT, I-IN)
+            |                AND K1 (I-OUT, I-IN) EQUAL TO 10
+            |                   DISPLAY "HIT-IN"
+            |           END-SEARCH.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("table = GRID.OUTER_ROW,"), kt)
+        assertTrue(kt.contains("compare = { GRID.OUTER_ROW[I_OUT].K_OUT.compareTo(\"BB\") },"), kt)
+        assertTrue(kt.contains("table = GRID.OUTER_ROW[I_OUT].INNER_ROW,"), kt)
+        assertTrue(kt.contains("index = I_IN,"), kt)
+        val k1Idx = kt.indexOf("GRID.OUTER_ROW[I_OUT].INNER_ROW[I_IN].K1.compareTo(10)")
+        val k2Idx = kt.indexOf("GRID.OUTER_ROW[I_OUT].INNER_ROW[I_IN].K2.compareTo(\"A\")")
+        val k3Idx = kt.indexOf("-(GRID.OUTER_ROW[I_OUT].INNER_ROW[I_IN].K3.compareTo(5))")
+        assertTrue(k1Idx in 0 until k2Idx && k2Idx < k3Idx, kt)
     }
 }

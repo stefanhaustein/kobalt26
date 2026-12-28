@@ -177,7 +177,8 @@ verified against `cobc -std=ibm`.
   REMAINDER, multi-operand/multi-target, ROUNDED, ON SIZE ERROR, NOT ON SIZE ERROR), COMPUTE
   (including exponentiation `**`), reference modification (slice with arithmetic expressions),
   STRING, UNSTRING (including DELIMITER IN and COUNT IN), INSPECT (single-pass multi-clause
-  TALLYING/REPLACING and CONVERTING), SEARCH (including VARYING), encoding-aware comparisons, class
+  TALLYING/REPLACING and CONVERTING), SEARCH (including VARYING) and SEARCH ALL (composite
+  ASCENDING/DESCENDING keys and level-88 key conditions), encoding-aware comparisons, class
   conditions (NUMERIC, ALPHABETIC, ALPHABETIC-LOWER, ALPHABETIC-UPPER, and SPECIAL-NAMES CLASS),
   sign conditions, abbreviated combined relation conditions, SPECIAL-NAMES switches (SET ... TO
   ON/OFF), IF/ELSE, EVALUATE (including ALSO, ANY, THRU, NOT, and stacked WHEN clauses via Kotlin
@@ -201,8 +202,7 @@ verified against `cobc -std=ibm`.
 
 - Indexed/relative file I/O (VSAM KSDS/RRDS, REWRITE/DELETE/START)
 - Host subsystems (EXEC SQL, EXEC CICS, EXEC DLI, JCL)
-- Additional verbs and clauses (SORT/MERGE, SEARCH ALL, OCCURS DEPENDING ON, intrinsic functions,
-  ACCEPT)
+- Additional verbs and clauses (SORT/MERGE, OCCURS DEPENDING ON, intrinsic functions, ACCEPT)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
 
 ### NIST CCVS85 Diagnostic Snapshot
@@ -213,10 +213,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 84 | Remaining 11 use out-of-scope features (`SEARCH ALL`, `OCCURS DEPENDING ON`, `ACCEPT`, and `ALTER`) |
-| Compiled with kotlinc | 84 | |
-| Executed to completion | 84 | |
-| Passed with 0 `FAIL*` lines | 82 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 87 | Remaining 8 use out-of-scope features (`OCCURS DEPENDING ON`, `ACCEPT`, and `ALTER`) |
+| Compiled with kotlinc | 87 | |
+| Executed to completion | 87 | |
+| Passed with 0 `FAIL*` lines | 85 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

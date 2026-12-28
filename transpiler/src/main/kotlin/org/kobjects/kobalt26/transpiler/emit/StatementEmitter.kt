@@ -15,6 +15,7 @@ import org.kobjects.kobalt26.transpiler.ir.OpenModeIr
 import org.kobjects.kobalt26.transpiler.ir.ParaRefIr
 import org.kobjects.kobalt26.transpiler.ir.ParagraphIr
 import org.kobjects.kobalt26.transpiler.ir.PerformControlIr
+import org.kobjects.kobalt26.transpiler.ir.SearchAllKeyCheckIr
 import org.kobjects.kobalt26.transpiler.ir.SetIndexModeIr
 import org.kobjects.kobalt26.transpiler.ir.StatementIr
 import org.kobjects.kobalt26.transpiler.ir.UnaryOpIr
@@ -104,6 +105,7 @@ internal class StatementEmitter(
             is StatementIr.UnstringStmt -> emitUnstring(stmt)
             is StatementIr.InspectStmt -> emitInspect(stmt)
             is StatementIr.Search -> emitSearch(stmt)
+            is StatementIr.SearchAll -> emitSearchAll(stmt)
             is StatementIr.If -> {
                 out.line("if (${renderExpr(stmt.condition)}) {")
                 out.indented { emitStatements(stmt.thenBranch) }
@@ -463,6 +465,38 @@ internal class StatementEmitter(
                 }
             }
         }
+    }
+
+    private fun emitSearchAll(stmt: StatementIr.SearchAll) {
+        out.block("searchAll(", ")") {
+            out.line("table = ${renderFieldRef(stmt.table)},")
+            out.line("index = ${renderFieldRef(requireNotNull(stmt.index))},")
+            if (stmt.atEnd.isNotEmpty()) {
+                out.block("atEnd = {", "},") { emitStatements(stmt.atEnd) }
+            }
+            if (stmt.keyChecks.size == 1) {
+                val check = stmt.keyChecks.single()
+                out.line("compare = { ${renderSearchAllCompare(check)} },")
+            } else {
+                out.block("compare = {", "},") {
+                    out.line("var cmp = ${renderSearchAllCompare(stmt.keyChecks.first())}")
+                    for (check in stmt.keyChecks.drop(1)) {
+                        out.line("if (cmp == 0) cmp = ${renderSearchAllCompare(check)}")
+                    }
+                    out.line("cmp")
+                }
+            }
+            if (stmt.body.isEmpty()) {
+                out.line("onFound = {},")
+            } else {
+                out.block("onFound = {", "},") { emitStatements(stmt.body) }
+            }
+        }
+    }
+
+    private fun renderSearchAllCompare(check: SearchAllKeyCheckIr): String {
+        val cmp = "${renderFieldRef(check.key)}.compareTo(${renderExpr(check.value)})"
+        return if (check.ascending) cmp else "-($cmp)"
     }
 
     private fun emitEvaluate(stmt: StatementIr.Evaluate) {

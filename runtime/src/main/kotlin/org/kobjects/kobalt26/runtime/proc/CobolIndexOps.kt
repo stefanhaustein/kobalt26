@@ -43,4 +43,29 @@ internal object CobolIndexOps {
         }
         atEnd?.invoke()
     }
+
+    fun executeSearchAll(
+        table: CobolTable<*>,
+        index: CobolIndex,
+        atEnd: (() -> Unit)?,
+        compare: () -> Int,
+        onFound: () -> Unit,
+    ) {
+        var low = 1
+        var high = table.size
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            index.value = mid
+            val cmp = compare()
+            when {
+                cmp == 0 -> {
+                    onFound()
+                    return
+                }
+                cmp < 0 -> low = mid + 1
+                else -> high = mid - 1
+            }
+        }
+        atEnd?.invoke()
+    }
 }

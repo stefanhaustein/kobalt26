@@ -1481,6 +1481,14 @@ abstract class CobolProgram(
         whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
     ) = CobolIndexOps.executeSearch(table, index, varying, atEnd, whenBranches)
 
+    protected fun searchAll(
+        table: CobolTable<*>,
+        index: CobolIndex,
+        atEnd: (() -> Unit)? = null,
+        compare: () -> Int,
+        onFound: () -> Unit,
+    ) = CobolIndexOps.executeSearchAll(table, index, atEnd, compare, onFound)
+
     // --- Output ---
 
     protected fun display(vararg items: Any) {

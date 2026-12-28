@@ -128,6 +128,11 @@ sealed interface ConditionEntryIr {
     data class Range(val from: LiteralIr, val to: LiteralIr) : ConditionEntryIr
 }
 
+data class OccursKeyIr(
+    val name: String,
+    val ascending: Boolean,
+)
+
 data class DataItemIr(
     val level: Int,
     val name: String,
@@ -142,6 +147,7 @@ data class DataItemIr(
     val renamesTarget: FieldRefIr? = null,
     val renamesThru: FieldRefIr? = null,
     val occurs: Int? = null,
+    val occursKeys: List<OccursKeyIr> = emptyList(),
     val indexedBy: List<String> = emptyList(),
     val children: List<DataItemIr> = emptyList(),
     val copybookRoot: String? = null,
@@ -250,6 +256,12 @@ data class PerformControlIr(
 data class WhenBranchIr(
     val match: ExprIr,
     val body: List<StatementIr>,
+)
+
+data class SearchAllKeyCheckIr(
+    val key: FieldRefIr,
+    val value: ExprIr,
+    val ascending: Boolean,
 )
 
 data class CorrPairIr(
@@ -361,6 +373,16 @@ sealed interface StatementIr {
         val whenBranches: List<WhenBranchIr> = emptyList(),
     ) : StatementIr {
         override fun childStatementLists() = listOf(atEnd) + whenBranches.map { it.body }
+    }
+    data class SearchAll(
+        val table: FieldRefIr,
+        val index: FieldRefIr? = null,
+        val atEnd: List<StatementIr> = emptyList(),
+        val condition: ExprIr,
+        val keyChecks: List<SearchAllKeyCheckIr> = emptyList(),
+        val body: List<StatementIr> = emptyList(),
+    ) : StatementIr {
+        override fun childStatementLists() = listOf(atEnd, body)
     }
     data class If(
         val condition: ExprIr,

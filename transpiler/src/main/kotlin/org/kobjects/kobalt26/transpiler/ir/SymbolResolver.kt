@@ -65,33 +65,58 @@ class SymbolResolver(private val program: CobolProgramIr) {
         }
 
         disambiguatedFileDescs = rawFileDescs.map { fd ->
-            fd.copy(recordItems = fd.recordItems.map(::resolveRenamesInRecord))
+            fd.copy(recordItems = fd.recordItems.map(::resolveDataItemRefs))
         }
-        disambiguatedDataItems = rawDataItems.map(::resolveRenamesInRecord)
-        disambiguatedLinkageItems = rawLinkageItems.map(::resolveRenamesInRecord)
+        disambiguatedDataItems = rawDataItems.map(::resolveDataItemRefs)
+        disambiguatedLinkageItems = rawLinkageItems.map(::resolveDataItemRefs)
     }
 
-    private fun resolveRenamesInRecord(record: DataItemIr): DataItemIr {
-        if (record.children.none { it.isRenames }) return record
-        val updatedChildren = record.children.map { child ->
-            if (!child.isRenames) {
-                child
-            } else {
-                val target = resolveRenamesOperand(
-                    requireNotNull(child.renamesTarget) {
-                        "Level-66 '${child.name}' is missing RENAMES target"
+    private fun resolveDataItemRefs(record: DataItemIr): DataItemIr {
+        fun walk(item: DataItemIr, ancestors: List<String>, recordName: String): DataItemIr {
+            val path = ancestors + item.name
+            val resolvedDep = item.occursDependingOn?.let(::resolveRef)
+            val resolvedRenamesTarget = if (item.isRenames) {
+                resolveRenamesOperand(
+                    requireNotNull(item.renamesTarget) {
+                        "Level-66 '${item.name}' is missing RENAMES target"
                     },
-                    record.name,
+                    recordName,
                 )
-                val thru = child.renamesThru?.let { resolveRenamesOperand(it, record.name) }
-                val updated = child.copy(renamesTarget = target, renamesThru = thru)
-                itemsByPath[listOf(record.name, updated.name)] = updated
-                updated
+            } else {
+                item.renamesTarget
             }
+            val resolvedRenamesThru = if (item.isRenames) {
+                item.renamesThru?.let { resolveRenamesOperand(it, recordName) }
+            } else {
+                item.renamesThru
+            }
+            val resolvedChildren = if (item.children.isEmpty()) {
+                item.children
+            } else {
+                item.children.map { child ->
+                    if (child.isCondition) child else walk(child, path, recordName)
+                }
+            }
+            val updated = if (resolvedDep == item.occursDependingOn
+                && resolvedRenamesTarget == item.renamesTarget
+                && resolvedRenamesThru == item.renamesThru
+                && resolvedChildren == item.children
+            ) {
+                item
+            } else {
+                item.copy(
+                    occursDependingOn = resolvedDep,
+                    renamesTarget = resolvedRenamesTarget,
+                    renamesThru = resolvedRenamesThru,
+                    children = resolvedChildren,
+                )
+            }
+            if (updated !== item && item.name != "FILLER") {
+                itemsByPath[path] = updated
+            }
+            return updated
         }
-        val updatedRecord = record.copy(children = updatedChildren)
-        itemsByPath[listOf(record.name)] = updatedRecord
-        return updatedRecord
+        return walk(record, emptyList(), record.name)
     }
 
     private fun resolveRenamesOperand(ref: FieldRefIr, recordName: String): FieldRefIr {

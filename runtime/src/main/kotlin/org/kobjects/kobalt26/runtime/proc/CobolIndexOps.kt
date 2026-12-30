@@ -31,7 +31,7 @@ internal object CobolIndexOps {
         atEnd: (() -> Unit)?,
         whenBranches: List<Pair<() -> Boolean, () -> Unit>>,
     ) {
-        while (index.value <= table.size) {
+        while (index.value in 1..table.size) {
             for ((cond, body) in whenBranches) {
                 if (cond()) {
                     body()

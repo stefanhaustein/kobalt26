@@ -64,8 +64,9 @@ internal object CobolStringOps {
         notOnOverflow: (() -> Unit)?,
     ) {
         into.ensureBound()
+        val targetLen = into.receivingByteLength
         var pos = pointer?.intValue() ?: 1
-        if (pos < 1 || pos > into.byteLength) {
+        if (pos < 1 || pos > targetLen) {
             onOverflow?.invoke()
             return
         }
@@ -81,7 +82,7 @@ internal object CobolStringOps {
                 fullText
             }
             val bytes = encoding.encode(piece)
-            val remaining = into.byteLength - (pos - 1)
+            val remaining = targetLen - (pos - 1)
             if (bytes.size > remaining) {
                 if (remaining > 0) {
                     System.arraycopy(
@@ -131,7 +132,7 @@ internal object CobolStringOps {
         for (target in into) {
             if (idx >= src.length) break
             if (delimStrings.isEmpty()) {
-                val end = minOf(idx + target.field.byteLength, src.length)
+                val end = minOf(idx + target.field.receivingByteLength, src.length)
                 val piece = src.substring(idx, end)
                 target.field.assignString(piece)
                 target.count?.assignDecimal(piece.length.toBigDecimal())
@@ -235,7 +236,12 @@ internal object CobolStringOps {
         encoding: CobolEncoding,
     ) {
         if (!isOverpunchedSignedDisplay(target)) {
-            target.writeEncoded(text)
+            target.ensureBound()
+            val bytes = encoding.encode(text)
+            val copyLen = minOf(bytes.size, target.byteLength)
+            if (copyLen > 0) {
+                System.arraycopy(bytes, 0, target.buffer, target.absoluteOffset, copyLen)
+            }
             return
         }
         val field = target as CobolField

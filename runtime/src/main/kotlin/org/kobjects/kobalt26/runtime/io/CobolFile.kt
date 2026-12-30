@@ -158,7 +158,7 @@ class CobolFile<R : CobolItem>(
         record.ensureBound()
         return when (organization) {
             FileOrganization.SEQUENTIAL -> {
-                val buf = ByteArray(record.byteLength)
+                val buf = ByteArray(record.maxByteLength)
                 var readTotal = 0
                 while (readTotal < buf.size) {
                     val n = stream.read(buf, readTotal, buf.size - readTotal)

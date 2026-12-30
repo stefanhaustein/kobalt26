@@ -179,6 +179,40 @@ abstract class CobolProgram(
         return occurs(times) { CobolField(spec, value) }
     }
 
+    protected fun <T : CobolItem> occurs(
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
+        val table = buildCobolTable(
+            times = times.last,
+            factory = factory,
+            minTimes = times.first,
+            dependingOn = dependingOn,
+        )
+        topLevelRecords.add(TopLevelRecord(table))
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun occurs(
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+        blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
+        return occurs(times, dependingOn) { CobolField(spec, value) }
+    }
+
     protected fun <T : CobolItem> redefinesOccurs(
         target: CobolItem,
         times: Int,
@@ -187,6 +221,42 @@ abstract class CobolProgram(
         val table = buildCobolTable(times, factory)
         topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
         return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun <T : CobolItem> redefinesOccurs(
+        target: CobolItem,
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
+        val table = buildCobolTable(
+            times = times.last,
+            factory = factory,
+            minTimes = times.first,
+            dependingOn = dependingOn,
+        )
+        topLevelRecords.add(TopLevelRecord(table, redefinesTarget = target))
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun redefinesOccurs(
+        target: CobolItem,
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+        blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
+        return redefinesOccurs(target, times, dependingOn) { CobolField(spec, value) }
     }
 
     protected fun redefinesOccurs(
@@ -284,6 +354,39 @@ abstract class CobolProgram(
         return linkageOccurs(times) { CobolField(spec) }
     }
 
+    protected fun <T : CobolItem> linkageOccurs(
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        factory: () -> T,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<T>> {
+        val table = buildCobolTable(
+            times = times.last,
+            factory = factory,
+            minTimes = times.first,
+            dependingOn = dependingOn,
+        )
+        linkageRecords.add(table)
+        return CobolGroup.ItemDelegateProvider(table)
+    }
+
+    protected fun linkageOccurs(
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
+    ): CobolGroup.ItemDelegateProvider<CobolTable<CobolField>> {
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
+        return linkageOccurs(times, dependingOn) { CobolField(spec) }
+    }
+
     protected open fun linkageParams(): List<CobolItem> = linkageRecords
 
     // --- File section delegates ---
@@ -374,7 +477,7 @@ abstract class CobolProgram(
         for (rec in topLevelRecords) {
             val root = rec.redefinesTarget ?: rec.item
             val currentMax = backingSizes[root] ?: 0
-            backingSizes[root] = maxOf(currentMax, rec.item.byteLength)
+            backingSizes[root] = maxOf(currentMax, rec.item.maxByteLength)
         }
         val buffers = mutableMapOf<CobolItem, ByteArray>()
         for (rec in topLevelRecords) {

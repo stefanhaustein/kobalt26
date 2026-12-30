@@ -69,17 +69,38 @@ class CobolIndex(
 
 class CobolTable<T : CobolItem>(
     private val elements: List<T>,
+    val minSize: Int = elements.size,
+    private val dependingOn: (() -> CobolField)? = null,
 ) : CobolItem() {
-    val size: Int get() = elements.size
+    val maxSize: Int get() = elements.size
 
-    override val byteLength: Int = elements.sumOf { it.byteLength }
+    val size: Int
+        get() = dependingOn?.let { it().intValue().coerceIn(0, elements.size) } ?: elements.size
+
+    private val elementByteLength: Int =
+        elements.firstOrNull()?.maxByteLength ?: 0
+
+    override val maxByteLength: Int = elements.sumOf { it.maxByteLength }
+
+    override val byteLength: Int
+        get() = if (dependingOn == null) maxByteLength else size * elementByteLength
+
+    override val hasVariableLength: Boolean
+        get() = dependingOn != null
+
+    override fun collectDependingOnFields(out: MutableList<CobolField>) {
+        dependingOn?.let { out.add(it()) }
+    }
 
     init {
         require(elements.isNotEmpty()) { "OCCURS count must be positive: ${elements.size}" }
+        require(minSize in 0..elements.size) {
+            "OCCURS min ($minSize) out of bounds 0..${elements.size}"
+        }
         var offset = 0
         for (el in elements) {
             el.localOffset = offset
-            offset += el.byteLength
+            offset += el.maxByteLength
         }
     }
 
@@ -315,9 +336,18 @@ internal fun buildCobolField(
     value,
 )
 
-internal fun <T : CobolItem> buildCobolTable(times: Int, factory: () -> T): CobolTable<T> {
+internal fun <T : CobolItem> buildCobolTable(
+    times: Int,
+    factory: () -> T,
+    minTimes: Int = times,
+    dependingOn: (() -> CobolField)? = null,
+): CobolTable<T> {
     require(times > 0) { "OCCURS count must be positive: $times" }
-    return CobolTable(List(times) { factory() })
+    return CobolTable(
+        elements = List(times) { factory() },
+        minSize = minTimes,
+        dependingOn = dependingOn,
+    )
 }
 
 class CobolRenamesGroup(
@@ -339,7 +369,7 @@ class CobolRenamesGroup(
 
     internal fun bindFromTargets(buffer: ByteArray, encoding: CobolEncoding) {
         val start = from.absoluteOffset
-        val end = thru.absoluteOffset + thru.byteLength
+        val end = thru.absoluteOffset + thru.maxByteLength
         require(thru.absoluteOffset >= start && end > start) {
             "RENAMES '$cobolName' THRU range is invalid: " +
                 "start=$start, thruStart=${thru.absoluteOffset}, end=$end"
@@ -385,11 +415,48 @@ open class CobolGroup : CobolItem() {
     private val renamesViews = mutableListOf<CobolRenamesGroup>()
     private var cursor: Int = 0
     private var maxEnd: Int = 0
+    private var variableLength: Boolean = false
 
     private data class ChildEntry(val item: CobolItem, val isRedefines: Boolean)
 
-    override val byteLength: Int
+    override val maxByteLength: Int
         get() = maxEnd
+
+    override val hasVariableLength: Boolean
+        get() = variableLength
+
+    override val byteLength: Int
+        get() {
+            if (!variableLength) return maxEnd
+            var end = 0
+            for (entry in children) {
+                val childEnd = entry.item.localOffset + entry.item.byteLength
+                if (childEnd > end) end = childEnd
+            }
+            return end
+        }
+
+    override val receivingByteLength: Int
+        get() {
+            if (!variableLength) return maxEnd
+            ensureBound()
+            val deps = mutableListOf<CobolField>()
+            collectDependingOnFields(deps)
+            val containsOwnDep = deps.any { dep ->
+                dep.ensureBound()
+                dep.buffer === buffer
+                    && dep.absoluteOffset >= absoluteOffset
+                    && dep.absoluteOffset + dep.maxByteLength <= absoluteOffset + maxEnd
+            }
+            return if (containsOwnDep) maxEnd else byteLength
+        }
+
+    override fun collectDependingOnFields(out: MutableList<CobolField>) {
+        if (!variableLength) return
+        for (entry in children) {
+            entry.item.collectDependingOnFields(out)
+        }
+    }
 
     protected fun pic(
         picture: String,
@@ -494,6 +561,40 @@ open class CobolGroup : CobolItem() {
         return occurs(times) { CobolField(spec, value) }
     }
 
+    protected fun <T : CobolItem> occurs(
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        factory: () -> T,
+    ): ItemDelegateProvider<CobolTable<T>> {
+        val table = buildCobolTable(
+            times = times.last,
+            factory = factory,
+            minTimes = times.first,
+            dependingOn = dependingOn,
+        )
+        registerSequential(table)
+        return ItemDelegateProvider(table)
+    }
+
+    protected fun occurs(
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+        blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
+    ): ItemDelegateProvider<CobolTable<CobolField>> {
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
+        return occurs(times, dependingOn) { CobolField(spec, value) }
+    }
+
     protected fun <T : CobolItem> redefinesOccurs(
         target: CobolItem,
         times: Int,
@@ -502,6 +603,42 @@ open class CobolGroup : CobolItem() {
         val table = buildCobolTable(times, factory)
         registerRedefines(target, table)
         return ItemDelegateProvider(table)
+    }
+
+    protected fun <T : CobolItem> redefinesOccurs(
+        target: CobolItem,
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        factory: () -> T,
+    ): ItemDelegateProvider<CobolTable<T>> {
+        val table = buildCobolTable(
+            times = times.last,
+            factory = factory,
+            minTimes = times.first,
+            dependingOn = dependingOn,
+        )
+        registerRedefines(target, table)
+        return ItemDelegateProvider(table)
+    }
+
+    protected fun redefinesOccurs(
+        target: CobolItem,
+        times: IntRange,
+        dependingOn: () -> CobolField,
+        picture: String,
+        usage: Usage = Usage.DISPLAY,
+        value: Any? = null,
+        blankWhenZero: Boolean = false,
+        justifiedRight: Boolean = false,
+        signMode: SignMode = SignMode.TRAILING,
+        currencySymbol: Char = '$',
+        decimalPointIsComma: Boolean = false,
+    ): ItemDelegateProvider<CobolTable<CobolField>> {
+        val spec = PicSpec.parse(
+            picture, usage, blankWhenZero, justifiedRight, signMode,
+            currencySymbol, decimalPointIsComma,
+        )
+        return redefinesOccurs(target, times, dependingOn) { CobolField(spec, value) }
     }
 
     protected fun redefinesOccurs(
@@ -569,15 +706,17 @@ open class CobolGroup : CobolItem() {
 
     internal fun registerSequential(item: CobolItem) {
         item.localOffset = cursor
-        cursor += item.byteLength
+        cursor += item.maxByteLength
         if (cursor > maxEnd) maxEnd = cursor
+        if (item.hasVariableLength) variableLength = true
         children.add(ChildEntry(item, isRedefines = false))
     }
 
     internal fun registerRedefines(target: CobolItem, item: CobolItem) {
         item.localOffset = target.localOffset
-        val end = item.localOffset + item.byteLength
+        val end = item.localOffset + item.maxByteLength
         if (end > maxEnd) maxEnd = end
+        if (item.hasVariableLength) variableLength = true
         children.add(ChildEntry(item, isRedefines = true))
     }
 

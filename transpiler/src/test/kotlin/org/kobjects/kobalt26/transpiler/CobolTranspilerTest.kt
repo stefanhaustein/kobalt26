@@ -701,4 +701,48 @@ class CobolTranspilerTest {
         val k3Idx = kt.indexOf("-(GRID.OUTER_ROW[I_OUT].INNER_ROW[I_IN].K3.compareTo(5))")
         assertTrue(k1Idx in 0 until k2Idx && k2Idx < k3Idx, kt)
     }
+
+    @Test
+    fun occursDependingOnExternalAndNestedHoistedGroups() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. ODO-TEST.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  EXT-LEN PIC 99 VALUE 5.
+            |       01  EXT-TBL.
+            |           02  EXT-ROW OCCURS 1 TO 10 DEPENDING EXT-LEN
+            |               INDEXED BY E-IX.
+            |               03  EXT-VAL PIC XX.
+            |       01  NESTED-REC.
+            |           02  WRAP.
+            |               03  SUB-LEN PIC 9 VALUE 3.
+            |               03  INNER-GRP.
+            |                   04  INNER-ITEM OCCURS 0 TO 9 TIMES
+            |                       DEPENDING ON SUB-LEN
+            |                       ASCENDING KEY INNER-ITEM
+            |                       INDEXED BY I-IX PIC X.
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           SEARCH ALL INNER-ITEM
+            |               WHEN INNER-ITEM (I-IX) = "A"
+            |                   DISPLAY EXT-VAL (1)
+            |           END-SEARCH.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("class ExtTbl(dep0: () -> CobolField) : CobolGroup()"), kt)
+        assertTrue(kt.contains("val EXT_ROW by occurs(1..10, dep0, ::ExtRow)"), kt)
+        assertTrue(kt.contains("val EXT_TBL by group({ ExtTbl({ EXT_LEN }) })"), kt)
+        assertTrue(
+            kt.contains("class OdoTest_InnerGrp(dep0: () -> CobolField) : CobolGroup()"),
+            kt,
+        )
+        assertTrue(kt.contains("val INNER_ITEM by occurs(0..9, dep0, \"X\")"), kt)
+        assertTrue(
+            kt.contains("val INNER_GRP by group({ OdoTest_InnerGrp({ SUB_LEN }) })"),
+            kt,
+        )
+    }
 }

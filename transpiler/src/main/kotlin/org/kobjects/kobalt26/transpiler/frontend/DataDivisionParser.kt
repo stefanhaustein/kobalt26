@@ -179,6 +179,8 @@ internal class DataDivisionParser(
         var renamesTarget: FieldRefIr? = null
         var renamesThru: FieldRefIr? = null
         var occurs: Int? = null
+        var occursMin: Int? = null
+        var occursDependingOn: FieldRefIr? = null
         val occursKeys = mutableListOf<OccursKeyIr>()
         val indexedBy = mutableListOf<String>()
 
@@ -230,9 +232,30 @@ internal class DataDivisionParser(
                 }
                 scanner.tryConsume("OCCURS") -> {
                     val countText = scanner.consume(CobolTokenType.WORD).text
-                    occurs = countText.toIntOrNull()
+                    val firstCount = countText.toIntOrNull()
                         ?: throw scanner.exception("Expected OCCURS integer, got '$countText'")
-                    scanner.tryConsume("TIMES")
+                    if (scanner.tryConsume("TO")) {
+                        val maxText = scanner.consume(CobolTokenType.WORD).text
+                        val maxCount = maxText.toIntOrNull()
+                            ?: throw scanner.exception(
+                                "Expected OCCURS max integer, got '$maxText'"
+                            )
+                        occursMin = firstCount
+                        occurs = maxCount
+                        scanner.tryConsume("TIMES")
+                        if (scanner.tryConsume("DEPENDING")) {
+                            scanner.tryConsume("ON")
+                            occursDependingOn = parseQualifiedDataName()
+                        }
+                    } else {
+                        occurs = firstCount
+                        scanner.tryConsume("TIMES")
+                        if (scanner.tryConsume("DEPENDING")) {
+                            scanner.tryConsume("ON")
+                            occursMin = 0
+                            occursDependingOn = parseQualifiedDataName()
+                        }
+                    }
                 }
                 scanner.isWordIn("ASCENDING", "DESCENDING") -> {
                     val ascending = scanner.consume().text == "ASCENDING"
@@ -279,6 +302,8 @@ internal class DataDivisionParser(
             renamesTarget = renamesTarget,
             renamesThru = renamesThru,
             occurs = occurs,
+            occursMin = occursMin,
+            occursDependingOn = occursDependingOn,
             occursKeys = occursKeys,
             indexedBy = indexedBy,
         )

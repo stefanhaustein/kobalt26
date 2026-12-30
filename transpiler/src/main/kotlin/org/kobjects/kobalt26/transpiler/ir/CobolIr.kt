@@ -147,6 +147,8 @@ data class DataItemIr(
     val renamesTarget: FieldRefIr? = null,
     val renamesThru: FieldRefIr? = null,
     val occurs: Int? = null,
+    val occursMin: Int? = null,
+    val occursDependingOn: FieldRefIr? = null,
     val occursKeys: List<OccursKeyIr> = emptyList(),
     val indexedBy: List<String> = emptyList(),
     val children: List<DataItemIr> = emptyList(),

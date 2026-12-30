@@ -161,8 +161,9 @@ verified against `cobc -std=ibm`.
   alphanumeric-edited masks, CURRENCY SIGN, DECIMAL-POINT IS COMMA, BLANK WHEN ZERO, JUSTIFIED
   RIGHT, REDEFINES, level-66 RENAMES, FILLER groups, elementary and group-level 88 conditions
   (cond88 supporting
-  SET ... TO TRUE, value ranges, and ALL literals), fixed-size 1-based multi-dimensional OCCURS
-  with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE SECTION, and CobolEncoding for
+  SET ... TO TRUE, value ranges, and ALL literals), 1-based multi-dimensional OCCURS (fixed-size
+  and OCCURS DEPENDING ON) with INDEXED BY (CobolIndex), shared copybook classes, LINKAGE SECTION,
+  and CobolEncoding for
   EBCDIC, ASCII, and custom ALPHABET / PROGRAM COLLATING SEQUENCE definitions.
 
 - **Control flow** (runtime): Ordered paragraph methods registered via `registerProcedure()`
@@ -202,7 +203,7 @@ verified against `cobc -std=ibm`.
 
 - Indexed/relative file I/O (VSAM KSDS/RRDS, REWRITE/DELETE/START)
 - Host subsystems (EXEC SQL, EXEC CICS, EXEC DLI, JCL)
-- Additional verbs and clauses (SORT/MERGE, OCCURS DEPENDING ON, intrinsic functions, ACCEPT)
+- Additional verbs and clauses (SORT/MERGE, intrinsic functions, ACCEPT)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
 
 ### NIST CCVS85 Diagnostic Snapshot
@@ -213,10 +214,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 87 | Remaining 8 use out-of-scope features (`OCCURS DEPENDING ON`, `ACCEPT`, and `ALTER`) |
-| Compiled with kotlinc | 87 | |
-| Executed to completion | 87 | |
-| Passed with 0 `FAIL*` lines | 85 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 89 | Remaining 6 are manual tests using out-of-scope features (`ACCEPT` and `ALTER`) |
+| Compiled with kotlinc | 89 | |
+| Executed to completion | 89 | |
+| Passed with 0 `FAIL*` lines | 87 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

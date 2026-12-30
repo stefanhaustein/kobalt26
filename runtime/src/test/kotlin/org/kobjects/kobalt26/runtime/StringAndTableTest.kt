@@ -2,6 +2,7 @@
 
 package org.kobjects.kobalt26.runtime
 
+import org.kobjects.kobalt26.runtime.data.CobolField
 import org.kobjects.kobalt26.runtime.data.CobolGroup
 import org.kobjects.kobalt26.runtime.data.HIGH_VALUES
 import org.kobjects.kobalt26.runtime.data.LOW_VALUES
@@ -274,5 +275,112 @@ class StringAndTableTest {
 
         BinarySearchProg().run()
         assertEquals("HIT1=4:R004\nMISS2\n", out.toString())
+    }
+
+    @Test
+    fun occursDependingOnDynamicLengthMoveSearchAndStringOps() {
+        val out = StringBuilder()
+
+        class OdoTail(dep0: () -> CobolField) : CobolGroup() {
+            val ITEM by occurs(0..6, dep0, "X")
+        }
+
+        class OdoEnvelope : CobolGroup() {
+            val CNT by pic("9", value = 6)
+            val HDR by pic("X(4)", value = "HDR:")
+            val TAIL by group({ OdoTail({ CNT }) })
+        }
+
+        class OdoProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val SRC by group(::OdoEnvelope)
+            val DST by group(::OdoEnvelope)
+            val FIXED by pic("X(11)", value = SPACES)
+            val JOINED by pic("X(12)", value = SPACES)
+            val PART1 by pic("X(5)", value = SPACES)
+            val PART2 by pic("X(6)", value = SPACES)
+            val TALLY by pic("99", value = 0)
+            val IDX by cobolIndex()
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                move("ABCDEF", to = SRC.TAIL)
+                move(3, to = SRC.CNT)
+
+                // Sending length is 1 + 4 + 3 = 8; comparison pads shorter operand with spaces
+                val eqPadded = SRC.isEqualTo("3HDR:ABC   ")
+                move(SRC, to = FIXED)
+
+                // INSPECT operates only on the active 3 elements
+                inspectTallying(SRC.TAIL, counter = TALLY, mode = InspectMode.ALL, pattern = "E")
+                inspectReplacing(SRC.TAIL, mode = InspectMode.ALL, pattern = "B", by = "X")
+
+                // STRING / UNSTRING respect dynamic sending length
+                string(
+                    StringPart("["),
+                    StringPart(SRC.TAIL),
+                    StringPart("]"),
+                    into = JOINED,
+                )
+                unstring(source = SRC, into = listOf(PART1, PART2))
+
+                // Receiving group that does NOT contain its ODO object uses current length (3)
+                move("123456", to = SRC.TAIL)
+                // Active bytes 1..3 became "123"; inactive bytes 4..6 remain "DEF"
+                move(6, to = SRC.CNT)
+                val afterExternalWrite = SRC.TAIL.rawText()
+
+                // Receiving group that CONTAINS its ODO object uses maximum length (11)
+                move(2, to = DST.CNT)
+                move(SRC, to = DST)
+                val dstFull = DST.TAIL.rawText()
+
+                // SEARCH and SEARCH ALL use current dynamic table size
+                move(3, to = DST.CNT)
+                setIndex(IDX, to = 1)
+                var linFound = false
+                search(
+                    table = DST.TAIL.ITEM,
+                    index = IDX,
+                    atEnd = { linFound = false },
+                    whenBranches = listOf(
+                        ({ DST.TAIL.ITEM[IDX].isEqualTo("E") } to { linFound = true }),
+                    ),
+                )
+                var binFound = false
+                searchAll(
+                    table = DST.TAIL.ITEM,
+                    index = IDX,
+                    atEnd = { binFound = false },
+                    compare = { DST.TAIL.ITEM[IDX].compareTo("E") },
+                    onFound = { binFound = true },
+                )
+                // Size 0 table immediately hits AT END
+                move(0, to = DST.CNT)
+                var zeroBinFound = true
+                searchAll(
+                    table = DST.TAIL.ITEM,
+                    index = IDX,
+                    atEnd = { zeroBinFound = false },
+                    compare = { DST.TAIL.ITEM[IDX].compareTo("1") },
+                    onFound = { zeroBinFound = true },
+                )
+
+                display(
+                    eqPadded, "|", FIXED, "|", TALLY, "|", JOINED, "|",
+                    PART1, "|", PART2, "|", afterExternalWrite, "|", dstFull, "|",
+                    linFound, ":", binFound, ":", zeroBinFound,
+                )
+                stopRun()
+            }
+        }
+
+        OdoProg().run()
+        assertEquals(
+            "true|3HDR:ABC   |00|[AXC]       |3HDR:|AXC   |123DEF|123DEF|false:false:false\n",
+            out.toString(),
+        )
     }
 }

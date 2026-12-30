@@ -69,6 +69,17 @@ abstract class CobolItem : Comparable<CobolItem> {
 
     abstract val byteLength: Int
 
+    open val maxByteLength: Int
+        get() = byteLength
+
+    internal open val hasVariableLength: Boolean
+        get() = false
+
+    internal open val receivingByteLength: Int
+        get() = byteLength
+
+    internal open fun collectDependingOnFields(out: MutableList<CobolField>) {}
+
     internal var bound: Boolean = false
     internal lateinit var buffer: ByteArray
     internal var absoluteOffset: Int = 0
@@ -94,7 +105,7 @@ abstract class CobolItem : Comparable<CobolItem> {
     )
 
     open fun bind(encoding: CobolEncoding = CobolEncoding.ASCII_IBM) {
-        val backing = ByteArray(byteLength) { encoding.spaceByte }
+        val backing = ByteArray(maxByteLength) { encoding.spaceByte }
         bindTo(backing, 0, encoding)
         applyInitialValues()
     }
@@ -116,10 +127,13 @@ abstract class CobolItem : Comparable<CobolItem> {
         srcLength: Int = source.size - srcOffset,
     ) {
         ensureBound()
-        val copyLen = minOf(srcLength, byteLength)
-        System.arraycopy(source, srcOffset, buffer, absoluteOffset, copyLen)
-        if (copyLen < byteLength) {
-            buffer.fill(encoding.spaceByte, absoluteOffset + copyLen, absoluteOffset + byteLength)
+        val targetLen = receivingByteLength
+        val copyLen = minOf(srcLength, targetLen)
+        if (copyLen > 0) {
+            System.arraycopy(source, srcOffset, buffer, absoluteOffset, copyLen)
+        }
+        if (copyLen < targetLen) {
+            buffer.fill(encoding.spaceByte, absoluteOffset + copyLen, absoluteOffset + targetLen)
         }
     }
 
@@ -131,12 +145,15 @@ abstract class CobolItem : Comparable<CobolItem> {
 
     fun fillByte(byte: Byte) {
         ensureBound()
-        buffer.fill(byte, absoluteOffset, absoluteOffset + byteLength)
+        val targetLen = receivingByteLength
+        if (targetLen > 0) {
+            buffer.fill(byte, absoluteOffset, absoluteOffset + targetLen)
+        }
     }
 
     fun fillAll(all: AllLiteral) {
         ensureBound()
-        writeEncoded(all.expandTo(byteLength))
+        writeEncoded(all.expandTo(receivingByteLength))
     }
 
     open fun assignString(value: String) {

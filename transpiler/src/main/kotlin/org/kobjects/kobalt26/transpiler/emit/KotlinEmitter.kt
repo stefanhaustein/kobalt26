@@ -281,6 +281,7 @@ class KotlinEmitter(
         mutableConditions: Set<List<String>>,
         isLinkage: Boolean,
         depth: Int = 0,
+        scopeDepParams: Map<List<String>, String> = emptyMap(),
     ) {
         if (item.name == "FILLER" && item.pic != null) {
             val args = buildPicArgs(
@@ -312,7 +313,17 @@ class KotlinEmitter(
         }
 
         val targetArg = if (item.isGroup) {
-            "::${emitGroupClass(out, item, path, mutableConditions, depth)}"
+            val (className, externalDeps) = emitGroupClass(
+                out, item, path, mutableConditions, depth,
+            )
+            if (externalDeps.isEmpty()) {
+                "::$className"
+            } else {
+                val depArgs = externalDeps.joinToString(", ") {
+                    renderDepLambda(it, ancestors, scopeDepParams)
+                }
+                "{ $className($depArgs) }"
+            }
         } else {
             buildPicArgs(
                 requireNotNull(item.pic),
@@ -323,7 +334,10 @@ class KotlinEmitter(
                 item.signMode,
             )
         }
-        out.line("val $propName by ${buildDelegate(item, targetArg, isLinkage)}")
+        val depExpr = item.occursDependingOn?.let {
+            renderDepLambda(it.resolvedPath, ancestors, scopeDepParams)
+        }
+        out.line("val $propName by ${buildDelegate(item, targetArg, depExpr, isLinkage)}")
         for (cond in item.children) {
             if (cond.isCondition) {
                 emitCondition88(
@@ -332,6 +346,38 @@ class KotlinEmitter(
                 )
             }
         }
+    }
+
+    private fun isInsideScope(depPath: List<String>, scopePath: List<String>): Boolean =
+        depPath.size > scopePath.size && depPath.subList(0, scopePath.size) == scopePath
+
+    private fun collectExternalDeps(item: DataItemIr, groupPath: List<String>): List<List<String>> {
+        val deps = LinkedHashSet<List<String>>()
+        fun walk(node: DataItemIr) {
+            for (child in node.children) {
+                if (child.isCondition) continue
+                child.occursDependingOn?.resolvedPath?.let { depPath ->
+                    if (!isInsideScope(depPath, groupPath)) deps.add(depPath)
+                }
+                walk(child)
+            }
+        }
+        walk(item)
+        return deps.toList()
+    }
+
+    private fun renderDepLambda(
+        depPath: List<String>,
+        scopePath: List<String>,
+        scopeDepParams: Map<List<String>, String>,
+    ): String {
+        scopeDepParams[depPath]?.let { return it }
+        require(isInsideScope(depPath, scopePath)) {
+            "OCCURS DEPENDING ON target $depPath is not reachable from scope $scopePath"
+        }
+        val rel = depPath.drop(scopePath.size)
+            .joinToString(".") { IdentifierMapper.toKotlinIdentifier(it) }
+        return "{ $rel }"
     }
 
     private fun renderRenamesOperand(ref: FieldRefIr, ancestors: List<String>): String {
@@ -351,9 +397,13 @@ class KotlinEmitter(
         path: List<String>,
         mutableConditions: Set<List<String>>,
         depth: Int,
-    ): String {
-        if (item.copybookRoot != null) return IdentifierMapper.toClassName(item.copybookRoot)
+    ): Pair<String, List<List<String>>> {
+        if (item.copybookRoot != null) {
+            return IdentifierMapper.toClassName(item.copybookRoot) to emptyList()
+        }
         useImport("org.kobjects.kobalt26.runtime.data.CobolGroup")
+        val externalDeps = collectExternalDeps(item, path)
+        val depParamMap = externalDeps.mapIndexed { i, dep -> dep to "dep$i" }.toMap()
         val hoist = depth >= 2
         val className = if (hoist) {
             // Hoist deeply nested groups to top-level classes to keep .class filenames short
@@ -363,40 +413,59 @@ class KotlinEmitter(
         } else {
             IdentifierMapper.toClassName(item.name)
         }
+        val ctorHeader = if (externalDeps.isEmpty()) {
+            "class $className : CobolGroup() {"
+        } else {
+            useImport("org.kobjects.kobalt26.runtime.data.CobolField")
+            val params = externalDeps.indices.joinToString(", ") { "dep$it: () -> CobolField" }
+            "class $className($params) : CobolGroup() {"
+        }
         val targetOut = if (hoist) CodeWriter() else out
-        targetOut.block("class $className : CobolGroup() {") {
+        targetOut.block(ctorHeader) {
             for (child in item.children) {
                 if (!child.isCondition) {
                     emitDataItem(
                         targetOut, child, path, mutableConditions,
-                        isLinkage = false, depth = depth + 1,
+                        isLinkage = false, depth = depth + 1, scopeDepParams = depParamMap,
                     )
                 }
             }
         }
         if (hoist) hoistedClasses.add(targetOut.toString())
-        return className
+        return className to externalDeps
     }
 
-    private fun buildDelegate(item: DataItemIr, targetArg: String, isLinkage: Boolean): String =
-        when {
-            isLinkage && item.occurs != null -> "linkageOccurs(${item.occurs}, $targetArg)"
+    private fun buildDelegate(
+        item: DataItemIr,
+        targetArg: String,
+        depExpr: String?,
+        isLinkage: Boolean,
+    ): String {
+        val occursArgs = if (item.occurs != null) {
+            if (depExpr != null) "${item.occursMin ?: 0}..${item.occurs}, $depExpr"
+            else "${item.occurs}"
+        } else {
+            null
+        }
+        return when {
+            isLinkage && occursArgs != null -> "linkageOccurs($occursArgs, $targetArg)"
             isLinkage -> if (item.isGroup) "linkageGroup($targetArg)" else "linkagePic($targetArg)"
-            item.redefines != null && item.occurs != null -> {
+            item.redefines != null && occursArgs != null -> {
                 val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
-                "redefinesOccurs($target, ${item.occurs}, $targetArg)"
+                "redefinesOccurs($target, $occursArgs, $targetArg)"
             }
             item.redefines != null -> {
                 val target = IdentifierMapper.toKotlinIdentifier(item.redefines)
                 "redefines($target, $targetArg)"
             }
-            item.occurs != null -> "occurs(${item.occurs}, $targetArg)"
+            occursArgs != null -> "occurs($occursArgs, $targetArg)"
             item.isGroup -> {
                 val valPart = item.value?.let { ", value = ${renderValue(it)}" } ?: ""
                 "group($targetArg$valPart)"
             }
             else -> "pic($targetArg)"
         }
+    }
 
     private fun emitCondition88(
         out: CodeWriter,

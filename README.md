@@ -183,7 +183,8 @@ verified against `cobc -std=ibm`.
   conditions (NUMERIC, ALPHABETIC, ALPHABETIC-LOWER, ALPHABETIC-UPPER, and SPECIAL-NAMES CLASS),
   sign conditions, abbreviated combined relation conditions, SPECIAL-NAMES switches (SET ... TO
   ON/OFF), IF/ELSE, EVALUATE (including ALSO, ANY, THRU, NOT, and stacked WHEN clauses via Kotlin
-  when), and DISPLAY (including UPON / WITH NO ADVANCING).
+  when), ACCEPT (input reader and FROM DATE/DAY/DAY-OF-WEEK/TIME via Clock), and DISPLAY (including
+  UPON / WITH NO ADVANCING).
 
 - **Sequential file I/O** (runtime): CobolFileSystem (LocalCobolFileSystem and
   InMemoryCobolFileSystem), SEQUENTIAL (fixed-length records) and LINE SEQUENTIAL files, multiple
@@ -203,7 +204,7 @@ verified against `cobc -std=ibm`.
 
 - Indexed/relative file I/O (VSAM KSDS/RRDS, REWRITE/DELETE/START)
 - Host subsystems (EXEC SQL, EXEC CICS, EXEC DLI, JCL)
-- Additional verbs and clauses (SORT/MERGE, intrinsic functions, ACCEPT)
+- Additional verbs and clauses (SORT/MERGE, intrinsic functions)
 - XML/JSON statements, REPORT WRITER, ALTER, and OO COBOL
 
 ### NIST CCVS85 Diagnostic Snapshot
@@ -214,10 +215,10 @@ diagnostic benchmark rather than a gated test suite. Current funnel numbers:
 | Stage | Count | Notes |
 |---|---|---|
 | Extracted NC programs | 95 | |
-| Transpiled to Kotlin | 89 | Remaining 6 are manual tests using out-of-scope features (`ACCEPT` and `ALTER`) |
-| Compiled with kotlinc | 89 | |
-| Executed to completion | 89 | |
-| Passed with 0 `FAIL*` lines | 87 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
+| Transpiled to Kotlin | 92 | Remaining 3 (NC302M, NC303M, NC401M) are FIPS flagging tests using `ALTER` |
+| Compiled with kotlinc | 92 | |
+| Executed to completion | 92 | |
+| Passed with 0 `FAIL*` lines | 90 | Remaining 2 (NC110M, NC113M) are manual visual-inspection tests with 0 `FAIL*` lines |
 
 ## Running Tests
 

@@ -745,4 +745,46 @@ class CobolTranspilerTest {
             kt,
         )
     }
+
+    @Test
+    fun acceptStatementsInputAndDateTime() {
+        val cobol = """
+            |       IDENTIFICATION DIVISION.
+            |       PROGRAM-ID. ACC-TEST.
+            |       ENVIRONMENT DIVISION.
+            |       CONFIGURATION SECTION.
+            |       SPECIAL-NAMES.
+            |           SYSIN IS CONSOLE-IN.
+            |       DATA DIVISION.
+            |       WORKING-STORAGE SECTION.
+            |       77  LINE-BUF PIC X(20).
+            |       77  D6       PIC 9(6).
+            |       77  D8       PIC 9(8).
+            |       77  DAY5     PIC 9(5).
+            |       77  DAY7     PIC 9(7).
+            |       77  DOW      PIC 9.
+            |       77  TM       PIC 9(8).
+            |       PROCEDURE DIVISION.
+            |       0000-MAIN.
+            |           ACCEPT LINE-BUF.
+            |           ACCEPT LINE-BUF FROM CONSOLE-IN.
+            |           ACCEPT D6 FROM DATE.
+            |           ACCEPT D8 FROM DATE YYYYMMDD.
+            |           ACCEPT DAY5 FROM DAY.
+            |           ACCEPT DAY7 FROM DAY YYYYDDD.
+            |           ACCEPT DOW FROM DAY-OF-WEEK.
+            |           ACCEPT TM FROM TIME.
+            |           STOP RUN.
+        """.trimMargin()
+
+        val kt = CobolTranspiler.transpile(cobol, "demo")
+        assertTrue(kt.contains("import org.kobjects.kobalt26.runtime.proc.AcceptSource"), kt)
+        assertTrue(kt.contains("accept(LINE_BUF)"), kt)
+        assertTrue(kt.contains("accept(D6, from = AcceptSource.DATE)"), kt)
+        assertTrue(kt.contains("accept(D8, from = AcceptSource.DATE_YYYYMMDD)"), kt)
+        assertTrue(kt.contains("accept(DAY5, from = AcceptSource.DAY)"), kt)
+        assertTrue(kt.contains("accept(DAY7, from = AcceptSource.DAY_YYYYDDD)"), kt)
+        assertTrue(kt.contains("accept(DOW, from = AcceptSource.DAY_OF_WEEK)"), kt)
+        assertTrue(kt.contains("accept(TM, from = AcceptSource.TIME)"), kt)
+    }
 }

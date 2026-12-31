@@ -19,10 +19,14 @@ import org.kobjects.kobalt26.runtime.ops.InspectTallyClause
 import org.kobjects.kobalt26.runtime.ops.StringPart
 import org.kobjects.kobalt26.runtime.ops.UnstringDelimiter
 import org.kobjects.kobalt26.runtime.ops.UnstringTarget
+import org.kobjects.kobalt26.runtime.proc.AcceptSource
 import org.kobjects.kobalt26.runtime.proc.CobolProgram
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 
 class EditedPicAndVerbsTest {
 
@@ -723,6 +727,58 @@ class EditedPicAndVerbsTest {
         RenamesProg().run()
         assertEquals(
             "1235000|999|1111|***234.50|AB999|22|1111|-9|Y\n",
+            out.toString(),
+        )
+    }
+
+    @Test
+    fun acceptFromInputAndDateTimeSources() {
+        val out = StringBuilder()
+
+        class AcceptProg : CobolProgram(CobolEncoding.ASCII_IBM, out) {
+            val SHORT_TXT by pic("X(8)")
+            val TRUNC_NUM by pic("9(5)")
+            val WIDE_BUF by pic("X(100)")
+            val D6 by pic("9(6)")
+            val D8 by pic("9(8)")
+            val DAY5 by pic("9(5)")
+            val DAY7 by pic("9(7)")
+            val DOW by pic("9")
+            val TM by pic("9(8)")
+
+            override fun registerProcedure() {
+                paragraph(::MAIN)
+            }
+
+            fun MAIN() {
+                accept(SHORT_TXT)
+                accept(TRUNC_NUM)
+                accept(WIDE_BUF)
+                accept(D6, from = AcceptSource.DATE)
+                accept(D8, from = AcceptSource.DATE_YYYYMMDD)
+                accept(DAY5, from = AcceptSource.DAY)
+                accept(DAY7, from = AcceptSource.DAY_YYYYDDD)
+                accept(DOW, from = AcceptSource.DAY_OF_WEEK)
+                accept(TM, from = AcceptSource.TIME)
+                display(
+                    "[", SHORT_TXT, "]|", TRUNC_NUM, "|",
+                    WIDE_BUF.slice(1, 5), "..", WIDE_BUF.slice(81, 20), "|",
+                    D6, "|", D8, "|", DAY5, "|", DAY7, "|", DOW, "|", TM,
+                )
+                stopRun()
+            }
+        }
+
+        val card1 = "A".repeat(80)
+        val card2 = "B".repeat(20) + " ".repeat(60)
+        val prog = AcceptProg().apply {
+            setInput("HELLO\n0123456789\n$card1\n$card2\n")
+            clock = Clock.fixed(Instant.parse("2026-03-15T09:05:07.420Z"), ZoneOffset.UTC)
+        }
+        prog.run()
+        assertEquals(
+            "[HELLO   ]|01234|AAAAA..${"B".repeat(20)}|" +
+                "260315|20260315|26074|2026074|7|09050742\n",
             out.toString(),
         )
     }

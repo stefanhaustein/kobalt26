@@ -44,6 +44,7 @@ object NistCorpusRunner {
 
         val newcobVal = ensureNewcobVal(workDir)
         val programs = extractPrograms(newcobVal, modulePrefix)
+        val dataCards = extractDataCards(newcobVal, modulePrefix)
 
         val runtimeCp = buildRuntimeClasspath()
         val genRoot = workDir.resolve("gen-$modulePrefix")
@@ -102,7 +103,9 @@ object NistCorpusRunner {
             }
             compiledCount++
 
-            val runResult = executeCompiled(progClasses, "nist.gen.$className", executor)
+            val runResult = executeCompiled(
+                progClasses, "nist.gen.$className", executor, dataCards[name],
+            )
             if (runResult.error != null) {
                 val key = runResult.error.take(95)
                 runtimeErrors.getOrPut(key) { mutableListOf() }.add(name)
@@ -221,6 +224,7 @@ object NistCorpusRunner {
         classesDir: Path,
         fqcn: String,
         executor: java.util.concurrent.ExecutorService,
+        stdinData: String? = null,
     ): RunResult {
         val future = executor.submit<RunResult> {
             URLClassLoader(arrayOf(classesDir.toUri().toURL()), javaClass.classLoader).use { cl ->
@@ -236,6 +240,9 @@ object NistCorpusRunner {
                     val prog = ctor.newInstance(CobolEncoding.ASCII_IBM, stdout, fs) as CobolProgram
                     // NIST CCVS85 specifies SWITCH-1 initially ON and SWITCH-2 initially OFF.
                     prog.setSwitch("SWITCH-1", true)
+                    if (stdinData != null) {
+                        prog.setInput(stdinData)
+                    }
                     prog.run()
                     val report = if (fs.exists("report.log")) {
                         fs.getText("report.log", CobolEncoding.ASCII_IBM)
@@ -352,6 +359,40 @@ object NistCorpusRunner {
         return result
     }
 
+    fun extractDataCards(newcobVal: Path, modulePrefix: String): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        var currentName: String? = null
+        val currentLines = StringBuilder()
+
+        fun flush() {
+            val name = currentName ?: return
+            result[name] = currentLines.toString()
+            currentName = null
+            currentLines.clear()
+        }
+
+        Files.newBufferedReader(newcobVal).useLines { lines ->
+            for (line in lines) {
+                if (line.startsWith("*END-OF,")) {
+                    flush()
+                } else if (line.startsWith("*HEADER,")) {
+                    flush()
+                    val parts = line.trim().split(',')
+                    if (parts.size >= 3
+                        && parts[1] == "DATA*"
+                        && parts[2].startsWith(modulePrefix)
+                    ) {
+                        currentName = parts[2]
+                    }
+                } else if (currentName != null) {
+                    currentLines.append(line).append('\n')
+                }
+            }
+        }
+        flush()
+        return result
+    }
+
     fun substituteNistPlaceholders(source: String): String =
         source.lines().joinToString("\n") { rawLine ->
             val line = rawLine.take(72)
@@ -368,6 +409,8 @@ object NistCorpusRunner {
                 .replace("XXXXX051", "SWITCH-1")
                 .replace("XXXXX052", "SWITCH-2")
                 .replace("XXXXX055", "\"report.log\"")
+                .replace("XXXXX056", "SYSOUT")
+                .replace("XXXXX057", "SYSIN")
                 .replace("XXXXX081", "\"!@#%^&*?\"")
                 .replace("XXXXX082", "GNU-LINUX")
                 .replace("XXXXX083", "GNU-LINUX")

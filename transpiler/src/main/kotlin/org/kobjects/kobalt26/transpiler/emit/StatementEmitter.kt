@@ -174,6 +174,16 @@ internal class StatementEmitter(
                 }
                 out.line("call(${args.joinToString(", ")})")
             }
+            is StatementIr.Accept -> {
+                val target = renderFieldRef(stmt.target)
+                val from = stmt.from
+                if (from == null) {
+                    out.line("accept($target)")
+                } else {
+                    useImport("org.kobjects.kobalt26.runtime.proc.AcceptSource")
+                    out.line("accept($target, from = AcceptSource.${from.name})")
+                }
+            }
             is StatementIr.Display -> {
                 val args = stmt.items.joinToString(", ") { renderExpr(it) }
                 out.line("display($args)")

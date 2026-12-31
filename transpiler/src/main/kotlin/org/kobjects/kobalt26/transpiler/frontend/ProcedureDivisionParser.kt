@@ -1,5 +1,6 @@
 package org.kobjects.kobalt26.transpiler.frontend
 
+import org.kobjects.kobalt26.transpiler.ir.AcceptSourceIr
 import org.kobjects.kobalt26.transpiler.ir.EvalBranchIr
 import org.kobjects.kobalt26.transpiler.ir.EvalObjectIr
 import org.kobjects.kobalt26.transpiler.ir.EvalSubjectIr
@@ -190,6 +191,7 @@ internal class ProcedureDivisionParser(
                 StatementIr.Continue
             }
             "CALL" -> parseCall()
+            "ACCEPT" -> parseAccept()
             "DISPLAY" -> parseDisplay()
             "EXIT" -> {
                 scanner.consume("EXIT")
@@ -486,6 +488,32 @@ internal class ProcedureDivisionParser(
         return StatementIr.Call(progName, usingArgs)
     }
 
+    private fun parseAccept(): StatementIr.Accept {
+        scanner.consume("ACCEPT")
+        val target = expr.parseFieldRef()
+        var from: AcceptSourceIr? = null
+        if (scanner.tryConsume("FROM")) {
+            from = when {
+                scanner.tryConsume("DATE") -> {
+                    if (scanner.tryConsume("YYYYMMDD")) AcceptSourceIr.DATE_YYYYMMDD
+                    else AcceptSourceIr.DATE
+                }
+                scanner.tryConsume("DAY") -> {
+                    if (scanner.tryConsume("YYYYDDD")) AcceptSourceIr.DAY_YYYYDDD
+                    else AcceptSourceIr.DAY
+                }
+                scanner.tryConsume("DAY-OF-WEEK") -> AcceptSourceIr.DAY_OF_WEEK
+                scanner.tryConsume("TIME") -> AcceptSourceIr.TIME
+                else -> {
+                    scanner.consume(CobolTokenType.WORD)
+                    null
+                }
+            }
+        }
+        scanner.tryConsume("END-ACCEPT")
+        return StatementIr.Accept(target, from)
+    }
+
     private fun parseDisplay(): StatementIr.Display {
         scanner.consume("DISPLAY")
         val items = parseOperandList("UPON", "WITH", "NO") { expr.parseAtomExpr() }
@@ -508,7 +536,7 @@ internal class ProcedureDivisionParser(
             "EVALUATE", "WHEN", "END-EVALUATE", "PERFORM", "END-PERFORM",
             "OPEN", "READ", "WRITE", "CLOSE", "END-READ",
             "GO", "NEXT", "CONTINUE", "CALL", "END-CALL",
-            "DISPLAY", "EXIT", "GOBACK", "STOP",
+            "ACCEPT", "END-ACCEPT", "DISPLAY", "EXIT", "GOBACK", "STOP",
             "END-ADD", "END-SUBTRACT", "END-MULTIPLY", "END-DIVIDE", "END-COMPUTE",
         )
 

@@ -569,6 +569,7 @@ class SymbolResolver(private val program: CobolProgramIr) {
         StatementIr.GoBack,
         StatementIr.StopRun,
         -> stmt
+        is StatementIr.Accept -> stmt.copy(target = resolveRef(stmt.target))
         is StatementIr.Display -> stmt.copy(items = stmt.items.map(::resolveExpr))
     }
 

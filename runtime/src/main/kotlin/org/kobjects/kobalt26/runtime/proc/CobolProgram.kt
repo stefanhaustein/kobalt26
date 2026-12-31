@@ -35,11 +35,28 @@ import org.kobjects.kobalt26.runtime.ops.InspectTallyClause
 import org.kobjects.kobalt26.runtime.ops.StringPart
 import org.kobjects.kobalt26.runtime.ops.UnstringDelimiter
 import org.kobjects.kobalt26.runtime.ops.UnstringTarget
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.Reader
+import java.io.StringReader
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.Clock
+import java.time.ZonedDateTime
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KFunction0
 import kotlin.reflect.KProperty
+
+enum class AcceptSource {
+    DATE,
+    DATE_YYYYMMDD,
+    DAY,
+    DAY_YYYYDDD,
+    DAY_OF_WEEK,
+    TIME,
+}
+
+private const val ACCEPT_RECORD_WIDTH = 80
 
 class Paragraph internal constructor(
     val index: Int,
@@ -76,8 +93,18 @@ abstract class CobolProgram(
     private val paragraphsByRef = mutableMapOf<KFunction0<Unit>, Paragraph>()
     private val calledPrograms = mutableMapOf<Any, CobolProgram>()
     private val switchStates = mutableMapOf<String, Boolean>()
+    private var inputReader: BufferedReader? = null
+    var clock: Clock = Clock.systemDefaultZone()
     private var initialized = false
     private var procedureRegistered = false
+
+    fun setInput(reader: Reader) {
+        inputReader = if (reader is BufferedReader) reader else BufferedReader(reader)
+    }
+
+    fun setInput(text: String) {
+        setInput(StringReader(text))
+    }
 
     fun setSwitch(systemName: String, value: Boolean) {
         switchStates[systemName.uppercase()] = value
@@ -542,6 +569,8 @@ abstract class CobolProgram(
         vararg args: CobolItem,
     ) {
         val callee = calledPrograms.getOrPut(key) { factory(encoding, output, fileSystem) }
+        callee.clock = clock
+        inputReader?.let { callee.inputReader = it }
         callee.invokeSubprogram(*args)
     }
 
@@ -1592,7 +1621,51 @@ abstract class CobolProgram(
         onFound: () -> Unit,
     ) = CobolIndexOps.executeSearchAll(table, index, atEnd, compare, onFound)
 
-    // --- Output ---
+    // --- Input and Output ---
+
+    protected fun accept(target: CobolItem) {
+        target.ensureBound()
+        val reader = inputReader ?: BufferedReader(
+            InputStreamReader(System.`in`, encoding.charset),
+        ).also { inputReader = it }
+        val targetLen = target.receivingByteLength
+        val sb = StringBuilder(targetLen)
+        while (sb.length < targetLen) {
+            val line = reader.readLine() ?: break
+            val remaining = targetLen - sb.length
+            if (line.length >= remaining) {
+                sb.append(line, 0, remaining)
+                break
+            }
+            sb.append(line)
+            if (line.length < ACCEPT_RECORD_WIDTH) break
+        }
+        target.writeEncoded(sb.toString())
+    }
+
+    protected fun accept(target: CobolItem, from: AcceptSource) {
+        target.ensureBound()
+        val dt = ZonedDateTime.now(clock)
+        val digits = when (from) {
+            AcceptSource.DATE -> "%02d%02d%02d".format(
+                dt.year % 100, dt.monthValue, dt.dayOfMonth,
+            )
+            AcceptSource.DATE_YYYYMMDD -> "%04d%02d%02d".format(
+                dt.year, dt.monthValue, dt.dayOfMonth,
+            )
+            AcceptSource.DAY -> "%02d%03d".format(dt.year % 100, dt.dayOfYear)
+            AcceptSource.DAY_YYYYDDD -> "%04d%03d".format(dt.year, dt.dayOfYear)
+            AcceptSource.DAY_OF_WEEK -> dt.dayOfWeek.value.toString()
+            AcceptSource.TIME -> "%02d%02d%02d%02d".format(
+                dt.hour, dt.minute, dt.second, dt.nano / 10_000_000,
+            )
+        }
+        if (target is CobolField && target.pic.isNumericOrEdited) {
+            target.assignDecimal(BigDecimal(digits))
+        } else {
+            target.assignString(digits)
+        }
+    }
 
     protected fun display(vararg items: Any) {
         for (item in items) {

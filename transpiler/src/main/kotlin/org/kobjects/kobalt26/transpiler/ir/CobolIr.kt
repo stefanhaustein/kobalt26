@@ -83,6 +83,15 @@ enum class InitializeCategoryIr {
     NUMERIC_EDITED,
 }
 
+enum class AcceptSourceIr {
+    DATE,
+    DATE_YYYYMMDD,
+    DAY,
+    DAY_YYYYDDD,
+    DAY_OF_WEEK,
+    TIME,
+}
+
 data class ParaRefIr(
     val name: String,
     val section: String? = null,
@@ -434,6 +443,10 @@ sealed interface StatementIr {
     data class Call(
         val programName: String,
         val usingArgs: List<FieldRefIr> = emptyList(),
+    ) : StatementIr
+    data class Accept(
+        val target: FieldRefIr,
+        val from: AcceptSourceIr? = null,
     ) : StatementIr
     data class Display(val items: List<ExprIr>) : StatementIr
     data object Exit : StatementIr
